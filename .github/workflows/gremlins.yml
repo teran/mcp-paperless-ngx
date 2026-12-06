@@ -11,15 +11,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
       - uses: actions/setup-go@v7
         with:
           go-version: "1.27"
           cache: true
-      - uses: go-gremlins/gremlins-action@v1
-        with:
-          version: latest
-          args: >-
-            --threshold-efficacy=80
-            --threshold-mcover=80
-            .
-          workdir: .
+
+      - name: Install gremlins
+        # make mutation only invokes gremlins; install it here.
+        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@latest
+
+      # Жёсткий гейт (нет continue-on-error): make mutation уже кодирует
+      # --threshold-efficacy=80 --threshold-mcover=80.
+      - name: Mutation testing
+        run: make mutation

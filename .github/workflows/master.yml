@@ -25,12 +25,13 @@ jobs:
           go-version: "1.27"
           cache: true
 
-      - name: Run GoReleaser (snapshot)
-        uses: goreleaser/goreleaser-action@v7
-        with:
-          distribution: goreleaser
-          version: latest
-          args: build --snapshot --clean
+      - name: Install GoReleaser
+        # make build invokes goreleaser; install it here.
+        run: go install github.com/goreleaser/goreleaser/v2@latest
+
+      - name: Build binaries (snapshot)
+        # make build == goreleaser build --snapshot --clean (B01/B02/B04, N18)
+        run: make build
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -52,15 +53,9 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Copy pre-built binaries per architecture
-        run: |
-          cp dist/mcp-paperless-ngx_linux_amd64_v1/mcp-paperless-ngx mcp-paperless-ngx-linux-amd64
-          cp dist/mcp-paperless-ngx_linux_arm64_v8.0/mcp-paperless-ngx mcp-paperless-ngx-linux-arm64
-
+      # make container-image сам делает stage-platform-binaries + buildx --push.
+      # IMAGE передаётся списком тегов через запятую (см. Makefile diff).
       - name: Build and push Docker image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+        run: make container-image push=true
+        env:
+          IMAGE: ${{ steps.meta.outputs.tags }}
