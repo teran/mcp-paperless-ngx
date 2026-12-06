@@ -245,6 +245,9 @@ func (r *TagRepo) List(ctx context.Context, query string, page, pageSize int) (*
 // -- private HTTP helpers --
 
 func (c *Client) doRequest(ctx context.Context, path string, query url.Values) ([]byte, error) {
+	// #nosec G125 -- path is always a server-side constant (e.g. "/api/documents/")
+	// or fmt.Sprintf("/api/documents/%d/", id) with an int ID -- never user-controlled,
+	// so no path traversal is possible. url.JoinPath is the correct way to join/escape it.
 	u, err := url.JoinPath(c.baseURL, path)
 	if err != nil {
 		return nil, fmt.Errorf("build URL: %w", err)

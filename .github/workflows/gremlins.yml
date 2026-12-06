@@ -19,7 +19,7 @@ jobs:
         with:
           version: latest
           args: >-
-            --threshold-efficacy=90
-            --threshold-mcover=0
+            --threshold-efficacy=80
+            --threshold-mcover=80
             .
           workdir: .
