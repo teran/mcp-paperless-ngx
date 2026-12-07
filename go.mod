@@ -1,6 +1,6 @@
 module github.com/teran/mcp-paperless-ngx
 
-go 1.27.0
+go 1.27.4
 
 require (
 	github.com/go-ozzo/ozzo-validation/v4 v4.5.0
