@@ -195,6 +195,11 @@ func run(cfg *config.Config) error {
 	h := buildHandlers(cfg, sharedHTTPClient)
 	mainServer, metricsServer := buildServers(cfg, h)
 
+	// L10/N45: when logging is enabled, log the registered tool surface
+	// (the tools/list set) after the banner. Purely local wiring — no
+	// outbound requests (A02).
+	logToolSurface(cfg, handlers.RegisteredTools())
+
 	logrus.WithField("url", handlers.SanitizeLog(cfg.PaperlessURL)).Info("paperless-ngx url")
 	logrus.WithFields(logrus.Fields{
 		"appName":      appName,

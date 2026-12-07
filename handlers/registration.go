@@ -77,6 +77,70 @@ type services struct {
 	tag     *application.TagService
 }
 
+// toolDefs is the single source of truth for the registered tool surface
+// (L10/N45): the set of tools served by tools/list. registerTools registers
+// these exact tool definitions on the server, and RegisteredTools() exposes a
+// deep copy of the same list for the startup surface log. All tools are
+// statically registered at startup with no outbound requests (A02), so every
+// tool is always_present=true (L11).
+var toolDefs = []*mcp.Tool{
+	{
+		Name:        "search_documents",
+		Title:       "Search documents",
+		Description: "Search documents with filters (query, correspondent, tags, date range).",
+		Annotations: readOnlyAnnotations(),
+	},
+	{
+		Name:        "get_document_content",
+		Title:       "Get document content",
+		Description: "Get full OCR text and metadata of a document.",
+		Annotations: readOnlyAnnotations(),
+	},
+	{
+		Name:        "search_correspondents",
+		Title:       "Search correspondents",
+		Description: "Search correspondents by name.",
+		Annotations: readOnlyAnnotations(),
+	},
+	{
+		Name:        "get_documents_by_correspondent",
+		Title:       "Get documents by correspondent",
+		Description: "List documents for a correspondent.",
+		Annotations: readOnlyAnnotations(),
+	},
+	{
+		Name:        "list_tags",
+		Title:       "List tags",
+		Description: "List all tags.",
+		Annotations: readOnlyAnnotations(),
+	},
+	{
+		Name:        "get_documents_by_tag",
+		Title:       "Get documents by tag",
+		Description: "List documents for a tag.",
+		Annotations: readOnlyAnnotations(),
+	},
+	{
+		Name:        "fulltext_search",
+		Title:       "Full-text search",
+		Description: "Full-text search across all documents.",
+		Annotations: readOnlyAnnotations(),
+	},
+}
+
+// RegisteredTools returns a deep copy of the registered tool surface
+// (L10/N45): the set of tools served by tools/list. Callers (e.g. the startup
+// surface log) may freely read or mutate the returned copy without affecting
+// the single source of truth used for registration.
+func RegisteredTools() []*mcp.Tool {
+	out := make([]*mcp.Tool, len(toolDefs))
+	for i, t := range toolDefs {
+		c := *t
+		out[i] = &c
+	}
+	return out
+}
+
 // registerTools registers all MCP tools on the server. It is the single
 // source of truth for tool registration: the required application services
 // are resolved through the provided resolver, so callers can source them from
@@ -85,72 +149,37 @@ type services struct {
 // If metrics is non-nil, each tool handler is wrapped with WrapToolHandler for
 // per-tool Prometheus metrics (request count and duration).
 func registerTools(s *mcp.Server, metrics *Metrics, resolve func(ctx context.Context) services) {
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "search_documents",
-		Title:       "Search documents",
-		Description: "Search documents with filters (query, correspondent, tags, date range).",
-		Annotations: readOnlyAnnotations(),
-	}, WrapToolHandler(metrics, "search_documents", func(ctx context.Context, _ *mcp.CallToolRequest, in SearchDocumentsInput) (*mcp.CallToolResult, SearchDocumentsOutput, error) {
+	mcp.AddTool(s, toolDefs[0], WrapToolHandler(metrics, "search_documents", func(ctx context.Context, _ *mcp.CallToolRequest, in SearchDocumentsInput) (*mcp.CallToolResult, SearchDocumentsOutput, error) {
 		svc := resolve(ctx)
 		return NewSearchDocumentsHandler(svc.doc, svc.corr, svc.docType)(ctx, nil, in)
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "get_document_content",
-		Title:       "Get document content",
-		Description: "Get full OCR text and metadata of a document.",
-		Annotations: readOnlyAnnotations(),
-	}, WrapToolHandler(metrics, "get_document_content", func(ctx context.Context, _ *mcp.CallToolRequest, in GetDocumentContentInput) (*mcp.CallToolResult, DocumentDetail, error) {
+	mcp.AddTool(s, toolDefs[1], WrapToolHandler(metrics, "get_document_content", func(ctx context.Context, _ *mcp.CallToolRequest, in GetDocumentContentInput) (*mcp.CallToolResult, DocumentDetail, error) {
 		svc := resolve(ctx)
 		return NewGetDocumentContentHandler(svc.doc, svc.corr, svc.docType)(ctx, nil, in)
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "search_correspondents",
-		Title:       "Search correspondents",
-		Description: "Search correspondents by name.",
-		Annotations: readOnlyAnnotations(),
-	}, WrapToolHandler(metrics, "search_correspondents", func(ctx context.Context, _ *mcp.CallToolRequest, in SearchCorrespondentsInput) (*mcp.CallToolResult, SearchCorrespondentsOutput, error) {
+	mcp.AddTool(s, toolDefs[2], WrapToolHandler(metrics, "search_correspondents", func(ctx context.Context, _ *mcp.CallToolRequest, in SearchCorrespondentsInput) (*mcp.CallToolResult, SearchCorrespondentsOutput, error) {
 		svc := resolve(ctx)
 		return NewSearchCorrespondentsHandler(svc.corr)(ctx, nil, in)
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "get_documents_by_correspondent",
-		Title:       "Get documents by correspondent",
-		Description: "List documents for a correspondent.",
-		Annotations: readOnlyAnnotations(),
-	}, WrapToolHandler(metrics, "get_documents_by_correspondent", func(ctx context.Context, _ *mcp.CallToolRequest, in GetDocumentsByCorrespondentInput) (*mcp.CallToolResult, SearchDocumentsOutput, error) {
+	mcp.AddTool(s, toolDefs[3], WrapToolHandler(metrics, "get_documents_by_correspondent", func(ctx context.Context, _ *mcp.CallToolRequest, in GetDocumentsByCorrespondentInput) (*mcp.CallToolResult, SearchDocumentsOutput, error) {
 		svc := resolve(ctx)
 		return NewGetDocumentsByCorrespondentHandler(svc.doc, svc.corr, svc.docType)(ctx, nil, in)
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "list_tags",
-		Title:       "List tags",
-		Description: "List all tags.",
-		Annotations: readOnlyAnnotations(),
-	}, WrapToolHandler(metrics, "list_tags", func(ctx context.Context, _ *mcp.CallToolRequest, in ListTagsInput) (*mcp.CallToolResult, ListTagsOutput, error) {
+	mcp.AddTool(s, toolDefs[4], WrapToolHandler(metrics, "list_tags", func(ctx context.Context, _ *mcp.CallToolRequest, in ListTagsInput) (*mcp.CallToolResult, ListTagsOutput, error) {
 		svc := resolve(ctx)
 		return NewListTagsHandler(svc.tag)(ctx, nil, in)
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "get_documents_by_tag",
-		Title:       "Get documents by tag",
-		Description: "List documents for a tag.",
-		Annotations: readOnlyAnnotations(),
-	}, WrapToolHandler(metrics, "get_documents_by_tag", func(ctx context.Context, _ *mcp.CallToolRequest, in GetDocumentsByTagInput) (*mcp.CallToolResult, SearchDocumentsOutput, error) {
+	mcp.AddTool(s, toolDefs[5], WrapToolHandler(metrics, "get_documents_by_tag", func(ctx context.Context, _ *mcp.CallToolRequest, in GetDocumentsByTagInput) (*mcp.CallToolResult, SearchDocumentsOutput, error) {
 		svc := resolve(ctx)
 		return NewGetDocumentsByTagHandler(svc.doc, svc.corr, svc.docType)(ctx, nil, in)
 	}))
 
-	mcp.AddTool(s, &mcp.Tool{
-		Name:        "fulltext_search",
-		Title:       "Full-text search",
-		Description: "Full-text search across all documents.",
-		Annotations: readOnlyAnnotations(),
-	}, WrapToolHandler(metrics, "fulltext_search", func(ctx context.Context, _ *mcp.CallToolRequest, in FulltextSearchInput) (*mcp.CallToolResult, FulltextSearchOutput, error) {
+	mcp.AddTool(s, toolDefs[6], WrapToolHandler(metrics, "fulltext_search", func(ctx context.Context, _ *mcp.CallToolRequest, in FulltextSearchInput) (*mcp.CallToolResult, FulltextSearchOutput, error) {
 		svc := resolve(ctx)
 		return NewFulltextSearchHandler(svc.doc, svc.corr, svc.docType)(ctx, nil, in)
 	}))
