@@ -42,7 +42,7 @@ VULNDB_FLAG := $(if $(GOVULNDB),-db=$(GOVULNDB))
 # Порог покрытия (как в .github/workflows/ci.yml).
 COVERAGE_THRESHOLD ?= 95
 
-.PHONY: help build container-image stage-platform-binaries test e2e mutation lint fmt clean
+.PHONY: help build container-image stage-platform-binaries test e2e mutation lint release fmt clean
 
 help: ## Показать все доступные таргеты
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-24s\033[0m %s\n", $$1, $$2}'
@@ -54,19 +54,24 @@ help: ## Показать все доступные таргеты
 build:
 	goreleaser build --snapshot --clean
 
+## Опубликовать GitHub Release через goreleaser (только на v* теге).
+## Отличие от `build` (snapshot): этот таргет ПУБЛИКУЕТ релиз и требует
+## GITHUB_TOKEN + тег в репо. Соответствует старому release.yml.
+release:
+	goreleaser release --clean
+
 ## Собрать Docker-образ ТОЛЬКО из артефакта `build` в dist/ (B04), без перекомпиляции
 ## внутри образа (N18). `make container-image push=true` дополнительно пушит образ
 ## и требует `IMAGE` + credentials registry. Требуется Docker buildx.
 container-image:
 	@set -e; \
 	$(MAKE) stage-platform-binaries; \
-	if [ "$(PUSH)" = "true" ]; then \
-		echo ">> docker buildx build --push $(IMAGE)"; \
-		docker buildx build --push --platform $(PLATFORMS) -t "$(IMAGE)" .; \
-	else \
-		echo ">> docker buildx build --load $(IMAGE)"; \
-		docker buildx build --load --platform $(PLATFORMS) -t "$(IMAGE)" .; \
-	fi
+	FLAGS="--load"; \
+	if [ "$(PUSH)" = "true" ]; then FLAGS="--push"; fi; \
+	TAGS=""; \
+	for t in $$(echo "$(IMAGE)" | tr ',' ' '); do TAGS="$$TAGS -t $$t"; done; \
+	echo ">> docker buildx build $$FLAGS --platform $(PLATFORMS)$$TAGS ."; \
+	docker buildx build $$FLAGS --platform $(PLATFORMS)$$TAGS .
 
 # Скопировать бинарники нужных платформ из артефакта `build` (dist/) в плоские имена,
 # которые ожидает Dockerfile (B04 — те же бинарники, без перекомпиляции).

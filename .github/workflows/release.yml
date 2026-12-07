@@ -10,7 +10,7 @@ permissions:
   packages: write
 
 jobs:
-  goreleaser:
+  release:
     runs-on: ubuntu-latest
 
     steps:
@@ -25,19 +25,15 @@ jobs:
           go-version: "1.27"
           cache: true
 
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v7
-        with:
-          distribution: goreleaser
-          version: latest
-          args: release --clean
+      - name: Install GoReleaser
+        run: go install github.com/goreleaser/goreleaser/v2@latest
+
+      # make release == goreleaser release --clean (публикация GitHub Release).
+      # НЕ make build: build — это snapshot, без публикации.
+      - name: Run GoReleaser release
+        run: make release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Copy pre-built binaries per architecture
-        run: |
-          cp dist/mcp-paperless-ngx_linux_amd64_v1/mcp-paperless-ngx mcp-paperless-ngx-linux-amd64
-          cp dist/mcp-paperless-ngx_linux_arm64_v8.0/mcp-paperless-ngx mcp-paperless-ngx-linux-arm64
 
       - name: Generate Docker tags
         id: docker_tags
@@ -59,9 +55,6 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Build and push Docker image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.docker_tags.outputs.tags }}
+        run: make container-image push=true
+        env:
+          IMAGE: ${{ steps.docker_tags.outputs.tags }}
