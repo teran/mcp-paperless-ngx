@@ -356,7 +356,7 @@ Suppressing a finding instead of fixing it should be treated as a defect and cal
 
 ### Prerequisites
 
-- Go 1.27+ (see `go.mod` — `go 1.27.0`)
+- Go 1.27+ (see `go.mod` — `go 1.27.4`)
 - golangci-lint (for linting)
 - goreleaser (highly recommended for building/releasing)
 - gremlins (for mutation testing, optional)
