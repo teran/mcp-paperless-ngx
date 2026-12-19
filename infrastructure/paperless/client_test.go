@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -68,6 +69,14 @@ func assertAcceptHeader(t *testing.T, r *http.Request) {
 	t.Helper()
 	if v := r.Header.Get("Accept"); v != "application/json" {
 		t.Errorf("Accept header = %q, want %q", v, "application/json")
+	}
+}
+
+// writeJSON encodes v to w, failing the test on error (errchkjson-safe).
+func writeJSON(t *testing.T, w io.Writer, v any) {
+	t.Helper()
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		t.Fatalf("encode response: %v", err)
 	}
 }
 
@@ -238,7 +247,7 @@ func TestClient_Search_WithQuery(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleDocumentWithSearchHit,
 		}))
 	})
@@ -297,7 +306,7 @@ func TestClient_Search_WithCorrespondentID(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleDocumentRaw,
 		}))
 	})
@@ -340,7 +349,7 @@ func TestClient_Search_WithTagIDs(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleDocumentRaw,
 		}))
 	})
@@ -370,7 +379,7 @@ func TestClient_Search_WithDateRange(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleDocumentRaw,
 		}))
 	})
@@ -407,7 +416,7 @@ func TestClient_Search_WithPagination(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleDocumentRaw,
 		}))
 	})
@@ -443,7 +452,7 @@ func TestClient_Search_WithEmptyParams(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleDocumentRaw,
 		}))
 	})
@@ -471,7 +480,7 @@ func TestClient_Search_EmptyResults(t *testing.T) {
 	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{}))
+		writeJSON(t, w, paginatedResponse([]any{}))
 	})
 	defer srv.Close()
 
@@ -506,7 +515,7 @@ func TestClient_Search_RequestValidation(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{}))
+		writeJSON(t, w, paginatedResponse([]any{}))
 	})
 	defer srv.Close()
 
@@ -537,7 +546,7 @@ func TestClient_GetByID_Existing(t *testing.T) { //nolint:gocognit
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(sampleDocumentRaw)
+		writeJSON(t, w, sampleDocumentRaw)
 	})
 	defer srv.Close()
 
@@ -642,7 +651,7 @@ func TestClient_GetByID_NullFields(t *testing.T) {
 	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(sampleDocumentNullFields)
+		writeJSON(t, w, sampleDocumentNullFields)
 	})
 	defer srv.Close()
 
@@ -715,7 +724,7 @@ func TestClient_SearchCorrespondents_ByName(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleCorrespondentRaw,
 		}))
 	})
@@ -776,7 +785,7 @@ func TestClient_SearchCorrespondents_EmptyQuery(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleCorrespondentRaw,
 		}))
 	})
@@ -805,7 +814,7 @@ func TestClient_SearchCorrespondents_Pagination(t *testing.T) {
 		// Return 2 correspondents for page 2.
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleCorrespondentRaw,
 			map[string]any{
 				"id":                  8,
@@ -848,7 +857,7 @@ func TestClient_SearchCorrespondents_EmptyResults(t *testing.T) {
 	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{}))
+		writeJSON(t, w, paginatedResponse([]any{}))
 	})
 	defer srv.Close()
 
@@ -888,7 +897,7 @@ func TestClient_ListTags_All(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleTagRaw,
 		}))
 	})
@@ -958,7 +967,7 @@ func TestClient_ListTags_FilterByName(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleTagRaw,
 		}))
 	})
@@ -989,7 +998,7 @@ func TestClient_ListTags_Pagination(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleTagRaw,
 		}))
 	})
@@ -1014,7 +1023,7 @@ func TestClient_ListTags_EmptyResults(t *testing.T) {
 	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{}))
+		writeJSON(t, w, paginatedResponse([]any{}))
 	})
 	defer srv.Close()
 
@@ -1316,7 +1325,7 @@ func TestClient_Search_QueryParamsUsed(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleDocumentRaw,
 		}))
 	})
@@ -1367,7 +1376,7 @@ func TestClient_CorrespondentRepo_Search(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleCorrespondentRaw,
 		}))
 	})
@@ -1402,7 +1411,7 @@ func TestClient_TagRepo_List(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleTagRaw,
 		}))
 	})
@@ -1446,7 +1455,7 @@ func TestClient_GetCorrespondentByID_Existing(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(sampleCorrespondentRaw)
+		writeJSON(t, w, sampleCorrespondentRaw)
 	})
 	defer srv.Close()
 
@@ -1611,7 +1620,7 @@ func TestClient_GetDocumentTypeByID_Existing(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(sampleDocumentTypeRaw)
+		writeJSON(t, w, sampleDocumentTypeRaw)
 	})
 	defer srv.Close()
 
@@ -1767,7 +1776,7 @@ func TestClient_CorrespondentRepo_GetByID(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(sampleCorrespondentRaw)
+		writeJSON(t, w, sampleCorrespondentRaw)
 	})
 	defer srv.Close()
 
@@ -1827,7 +1836,7 @@ func TestClient_DocumentTypeRepo_GetByID(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(sampleDocumentTypeRaw)
+		writeJSON(t, w, sampleDocumentTypeRaw)
 	})
 	defer srv.Close()
 
@@ -1877,7 +1886,7 @@ func TestClient_Search_Status201(t *testing.T) {
 	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated) // non-standard but still 2xx
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleDocumentRaw,
 		}))
 	})
@@ -1939,7 +1948,7 @@ func TestClient_Search_WithExplicitPagination(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{
+		writeJSON(t, w, paginatedResponse([]any{
 			sampleDocumentRaw,
 		}))
 	})
@@ -1993,7 +2002,7 @@ func TestClient_ForwardsRequestID(t *testing.T) {
 		gotRequestID = r.Header.Get("X-Request-ID")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(paginatedResponse([]any{sampleDocumentRaw}))
+		writeJSON(t, w, paginatedResponse([]any{sampleDocumentRaw}))
 	})
 	defer srv.Close()
 
@@ -2028,5 +2037,182 @@ func TestClient_SetLogger_Chainable(t *testing.T) {
 	client := newClient("http://example.com")
 	if got := client.SetLogger(logrus.NewEntry(logrus.New())); got != client {
 		t.Error("SetLogger should return the same client for chaining")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Error detail extraction branches (extractErrorDetail)
+// ---------------------------------------------------------------------------
+
+func TestClient_Error_Detail_JSONBare(t *testing.T) {
+	t.Parallel()
+
+	// A valid {"detail": "..."} body must be surfaced as the bare detail string,
+	// not as the raw JSON wrapper. Regression: negating the JSON-detail condition
+	// must not fall through to the raw-body fallback.
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail":"exact-detail-xyz"}`))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL)
+	_, err := client.GetByID(t.Context(), 999)
+	if err == nil {
+		t.Fatal("GetByID() expected error, got nil")
+	}
+
+	errStr := err.Error()
+	if !strings.Contains(errStr, "exact-detail-xyz") {
+		t.Errorf("error message should contain the extracted detail: %q", errStr)
+	}
+	if strings.Contains(errStr, `{"detail`) {
+		t.Errorf("error message must not contain the raw JSON wrapper, got: %q", errStr)
+	}
+}
+
+func TestClient_Error_Detail_EmptyJSONObject(t *testing.T) {
+	t.Parallel()
+
+	// A valid JSON body with an empty detail (e.g. `{}`) must fall through to
+	// the raw-body fallback and surface the body text. Regression: an OR instead
+	// of AND on the JSON-detail condition must not return an empty detail.
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{}`))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL)
+	_, err := client.GetByID(t.Context(), 999)
+	if err == nil {
+		t.Fatal("GetByID() expected error, got nil")
+	}
+
+	errStr := err.Error()
+	if !strings.Contains(errStr, "{}") {
+		t.Errorf("error message should contain the raw body fallback %q, got: %q", "{}", errStr)
+	}
+}
+
+func TestClient_Error_Detail_MultilineFallback(t *testing.T) {
+	t.Parallel()
+
+	// A non-JSON multi-line body must be truncated to its first line.
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("first line\nsecond line"))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL)
+	_, err := client.GetByID(t.Context(), 999)
+	if err == nil {
+		t.Fatal("GetByID() expected error, got nil")
+	}
+
+	errStr := err.Error()
+	if !strings.Contains(errStr, "first line") {
+		t.Errorf("error message should contain the first line, got: %q", errStr)
+	}
+	if strings.Contains(errStr, "second line") {
+		t.Errorf("error message must not contain text after the newline, got: %q", errStr)
+	}
+}
+
+func TestClient_Error_Detail_LeadingNewline(t *testing.T) {
+	t.Parallel()
+
+	// A body starting with a newline has an empty first line, so the detail must
+	// be truncated to empty (not the whole body). Regression: the newline index
+	// boundary (>= 0 vs > 0) must truncate at position 0 too.
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte("\nsecond line"))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL)
+	_, err := client.GetByID(t.Context(), 999)
+	if err == nil {
+		t.Fatal("GetByID() expected error, got nil")
+	}
+
+	errStr := err.Error()
+	if strings.Contains(errStr, "second line") {
+		t.Errorf("error message must not contain text after a leading newline, got: %q", errStr)
+	}
+}
+
+func TestClient_Error_Detail_Exactly512(t *testing.T) {
+	t.Parallel()
+
+	// A 512-byte body must not be truncated; truncation only applies above 512.
+	// Regression: the truncation threshold boundary (> 512 vs >= 512).
+	body := strings.Repeat("A", 512)
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(body))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL)
+	_, err := client.GetByID(t.Context(), 999)
+	if err == nil {
+		t.Fatal("GetByID() expected error, got nil")
+	}
+
+	errStr := err.Error()
+	if strings.Contains(errStr, "...") {
+		t.Errorf("error message must not be truncated at exactly 512 bytes, got: %q", errStr)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Outbound per-request logging: has_error field (doRequest)
+// ---------------------------------------------------------------------------
+
+// recordingHook captures logrus entries so tests can assert on field values.
+type recordingHook struct {
+	entries []*logrus.Entry
+}
+
+// Levels returns all log levels so every entry is captured.
+func (h *recordingHook) Levels() []logrus.Level { return logrus.AllLevels }
+
+// Fire records the entry.
+func (h *recordingHook) Fire(e *logrus.Entry) error {
+	h.entries = append(h.entries, e)
+	return nil
+}
+
+func TestClient_OutboundLog_HasError_True(t *testing.T) {
+	t.Parallel()
+
+	hook := &recordingHook{}
+	logger := logrus.New()
+	logger.SetLevel(logrus.DebugLevel)
+	logger.AddHook(hook)
+
+	client := paperless.NewClient("http://127.0.0.1:1", "test-token", testHTTPClient)
+	client.SetLogger(logrus.NewEntry(logger))
+
+	if _, err := client.GetByID(t.Context(), 1); err == nil {
+		t.Fatal("GetByID() expected error for unreachable server, got nil")
+	}
+
+	if len(hook.entries) == 0 {
+		t.Fatal("expected at least one outbound log entry")
+	}
+
+	// The outbound record for a failed request must report has_error=true.
+	got, ok := hook.entries[0].Data["has_error"]
+	if !ok {
+		t.Fatalf("log entry missing has_error field: %#v", hook.entries[0].Data)
+	}
+	if b, ok := got.(bool); !ok || !b {
+		t.Errorf("has_error = %v (%T), want true", got, got)
 	}
 }

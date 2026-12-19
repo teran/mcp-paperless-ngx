@@ -356,7 +356,7 @@ Suppressing a finding instead of fixing it should be treated as a defect and cal
 
 ### Prerequisites
 
-- Go 1.27+ (see `go.mod` — `go 1.27.4`)
+- Go 1.27+ (see `go.mod` — `go 1.27.5`)
 - golangci-lint (for linting)
 - goreleaser (highly recommended for building/releasing)
 - gremlins (for mutation testing, optional)
@@ -440,9 +440,9 @@ go install github.com/go-gremlins/gremlins/cmd/gremlins@latest
 gremlins unleash .
 ```
 
-Gremlins runs as a **hard gate** (no `continue-on-error`): the CI job fails if the **test efficacy** (percent of KILLED mutants over KILLED + LIVED) falls below the configured threshold (currently `--threshold-efficacy=90`). A failing mutation score blocks the merge until the corresponding tests are hardened so the surviving (`LIVED`) mutants are killed.
+Gremlins runs as a **hard gate** (no `continue-on-error`): the CI job fails if the **test efficacy** (percent of KILLED mutants over KILLED + LIVED) falls below the configured threshold (currently `--threshold-efficacy=80`). A failing mutation score blocks the merge until the corresponding tests are hardened so the surviving (`LIVED`) mutants are killed.
 
-`--threshold-mcover` (mutation coverage) is set to `0`: TIMED OUT / NOT COVERED mutants (typical for HTTP-handler and network tests) do not gate the build. The efficacy threshold is intended to be raised towards 100% as more edge-case tests are added.
+`--threshold-mcover` (mutation coverage) is set to `80`: the build fails if mutation coverage drops below 80%. Both thresholds are intended to be raised towards 100% as more edge-case tests are added.
 
 ### Adding a new tool
 

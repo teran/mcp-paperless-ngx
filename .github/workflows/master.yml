@@ -27,7 +27,7 @@ jobs:
 
       - name: Install GoReleaser
         # make build invokes goreleaser; install it here.
-        run: go install github.com/goreleaser/goreleaser/v2@latest
+        run: go install github.com/goreleaser/goreleaser/v2@v2.20.6
 
       - name: Build binaries (snapshot)
         # make build == goreleaser build --snapshot --clean (B01/B02/B04, N18)
