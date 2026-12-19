@@ -26,7 +26,7 @@ jobs:
           cache: true
 
       - name: Install GoReleaser
-        run: go install github.com/goreleaser/goreleaser/v2@latest
+        run: go install github.com/goreleaser/goreleaser/v2@v2.20.6
 
       # make release == goreleaser release --clean (публикация GitHub Release).
       # НЕ make build: build — это snapshot, без публикации.
