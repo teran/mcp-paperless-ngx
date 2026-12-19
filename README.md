@@ -229,7 +229,7 @@ Every commit on any branch is checked by three quality gates:
 |------|----------|--------|
 | 🔍 golangci-lint | `.github/workflows/ci.yml` | ✅ Blocks PR |
 | 🧪 go test | `.github/workflows/ci.yml` | ✅ Blocks PR |
-| 🧟 gremlins unleash | `.github/workflows/gremlins.yml` | ✅ Blocks PR (efficacy ≥ 90%) |
+| 🧟 gremlins unleash | `.github/workflows/gremlins.yml` | ✅ Blocks PR (efficacy ≥ 80%) |
 
 ### Linting
 
@@ -273,7 +273,7 @@ go install github.com/go-gremlins/gremlins/cmd/gremlins@latest
 gremlins unleash .
 ```
 
-Gremlins runs as a **hard gate** (no `continue-on-error`): the CI job fails if the **test efficacy** (percent of KILLED mutants over KILLED + LIVED) falls below `--threshold-efficacy=90`. A failing mutation score blocks the merge until the surviving (`LIVED`) mutants are killed by hardened tests. `--threshold-mcover` is `0` so TIMED OUT / NOT COVERED mutants do not gate the build; the efficacy threshold is intended to be raised towards 100% over time.
+Gremlins runs as a **hard gate** (no `continue-on-error`): the CI job fails if the **test efficacy** (percent of KILLED mutants over KILLED + LIVED) falls below `--threshold-efficacy=80`. A failing mutation score blocks the merge until the surviving (`LIVED`) mutants are killed by hardened tests. `--threshold-mcover` is `80` so the build fails if mutation coverage drops below 80%; both thresholds are intended to be raised towards 100% over time.
 
 ### Adding a new tool
 
