@@ -174,7 +174,7 @@ func composeHTTPMCPFacade(t *testing.T, ctx context.Context, paperlessURL, apiTo
 // search_documents, get_document_content and list_tags, plus an error path
 // (non-existent document id) and the /healthz endpoint.
 func TestHTTPEndToEnd(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Minute)
 	defer cancel()
 
 	app, err := paperlessngx.NewWithT(t, ctx, images.PaperlessNGX)
