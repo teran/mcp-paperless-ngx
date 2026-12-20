@@ -258,6 +258,38 @@ func TestHTTPEndToEnd(t *testing.T) {
 		t.Errorf("list_tags (HTTP): expected the seeded tag, found none")
 	}
 
+	// search_correspondents — find the seeded correspondent by name.
+	corr := callToolJSON[handlers.SearchCorrespondentsOutput](t, session, "search_correspondents", map[string]any{
+		"query": corrName,
+	})
+	if corr.Total == 0 {
+		t.Errorf("search_correspondents (HTTP): expected the seeded correspondent, found none")
+	}
+
+	// get_documents_by_correspondent — retrieve the seeded document by correspondent id.
+	byCorr := callToolJSON[handlers.SearchDocumentsOutput](t, session, "get_documents_by_correspondent", map[string]any{
+		"correspondent_id": corrID,
+	})
+	if !containsDoc(byCorr.Results, docID) {
+		t.Errorf("get_documents_by_correspondent (HTTP): document id %d not found in results: %+v", docID, byCorr.Results)
+	}
+
+	// get_documents_by_tag — retrieve the seeded document by tag id.
+	byTag := callToolJSON[handlers.SearchDocumentsOutput](t, session, "get_documents_by_tag", map[string]any{
+		"tag_id": tagID,
+	})
+	if !containsDoc(byTag.Results, docID) {
+		t.Errorf("get_documents_by_tag (HTTP): document id %d not found in results: %+v", docID, byTag.Results)
+	}
+
+	// fulltext_search — find the seeded document by its unique full-text word.
+	fts := callToolJSON[handlers.FulltextSearchOutput](t, session, "fulltext_search", map[string]any{
+		"query": fulltextWord,
+	})
+	if fts.Total == 0 {
+		t.Errorf("fulltext_search (HTTP): expected the seeded document, found none")
+	}
+
 	// Error path — a non-existent document id must surface as an MCP error
 	// (IsError=true) rather than a silent empty result.
 	errRes, err := session.CallTool(ctx, &mcp.CallToolParams{
