@@ -137,6 +137,7 @@ func setupInMemoryMCPServer(t *testing.T) *mcp.ClientSession {
 		Capabilities: &mcp.ServerCapabilities{
 			Tools: &mcp.ToolCapabilities{ListChanged: false},
 		},
+		Instructions: handlers.ServerInstructions,
 	})
 
 	handlers.RegisterToolsWithServices(srv, metrics, docSvc, corrSvc, docTypeSvc, tagSvc)
@@ -350,5 +351,30 @@ func TestRegisterToolsWithServices_FulltextSearch(t *testing.T) {
 	}
 	if out.Results[0].ID != testDocID || out.Results[0].Title != testDocTitle {
 		t.Errorf("unexpected document: %+v", out.Results[0])
+	}
+}
+
+func TestServerLevelInstructions_ReachClient(t *testing.T) {
+	session := setupInMemoryMCPServer(t)
+
+	ir := session.InitializeResult()
+	if ir == nil {
+		t.Fatal("InitializeResult is nil")
+	}
+	if ir.Instructions == "" {
+		t.Fatal("InitializeResult.instructions is empty (N63)")
+	}
+	// Служебное значение должно в точности совпадать с источником правды —
+	// это не хрупкая сверка форматирования, а контроль сквозной проводки
+	// ServerOptions.Instructions -> InitializeResult.instructions.
+	if ir.Instructions != handlers.ServerInstructions {
+		t.Errorf("served instructions != handlers.ServerInstructions\nserved: %q", ir.Instructions)
+	}
+
+	lower := strings.ToLower(ir.Instructions)
+	for _, want := range []string{"read-only", "token"} {
+		if !strings.Contains(lower, want) {
+			t.Errorf("served instructions missing %q", want)
+		}
 	}
 }
