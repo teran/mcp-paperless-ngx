@@ -7,7 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/sirupsen/logrus"
 
 	"github.com/teran/mcp-paperless-ngx/domain"
 )
@@ -1006,5 +1009,90 @@ func TestOutcomeForStatus(t *testing.T) {
 		if got := outcomeForStatus(tt.code); got != tt.want {
 			t.Errorf("outcomeForStatus(%d) = %q, want %q", tt.code, got, tt.want)
 		}
+	}
+}
+
+// logCaptureHook is a thread-safe logrus hook that records every emitted
+// entry so tests can assert on field values (e.g. that client-controlled
+// values were sanitized before logging). It attaches to the standard logger,
+// which is what the middleware uses via logrus.WithFields.
+type logCaptureHook struct {
+	mu      sync.Mutex
+	entries []*logrus.Entry
+}
+
+func (h *logCaptureHook) Levels() []logrus.Level { return logrus.AllLevels }
+
+func (h *logCaptureHook) Fire(e *logrus.Entry) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.entries = append(h.entries, e)
+	return nil
+}
+
+func (h *logCaptureHook) snapshot() []*logrus.Entry {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]*logrus.Entry(nil), h.entries...)
+}
+
+// attachLogCapture registers a hook on the standard logger and restores the
+// prior level and hooks when the test completes. Use only from non-parallel
+// tests to avoid interfering with the shared global logger.
+func attachLogCapture(t *testing.T, hook *logCaptureHook) {
+	t.Helper()
+	prevLevel := logrus.GetLevel()
+	logrus.SetLevel(logrus.DebugLevel)
+	logrus.AddHook(hook)
+	t.Cleanup(func() {
+		logrus.SetLevel(prevLevel)
+		logrus.StandardLogger().ReplaceHooks(make(logrus.LevelHooks))
+	})
+}
+
+func TestLoggingMiddleware_SanitizesSourceField(t *testing.T) {
+	hook := &logCaptureHook{}
+	attachLogCapture(t, hook)
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := LoggingMiddleware(next)
+
+	// A client-controlled X-Forwarded-For header carrying a log-injection
+	// payload (newline + forged log line) must not reach the log verbatim.
+	payload := "203.0.113.1\n[INJECTED] forged=log-line"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/",
+		strings.NewReader(`{"jsonrpc":"2.0","method":"initialize","params":{},"id":"1"}`))
+	req.Header.Set("X-Forwarded-For", payload)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rr.Code)
+	}
+
+	want := SanitizeLog(payload)
+	var found bool
+	for _, e := range hook.snapshot() {
+		v, ok := e.Data["source"]
+		if !ok {
+			continue
+		}
+		found = true
+		s, ok := v.(string)
+		if !ok {
+			t.Errorf("source field is not a string: %T", v)
+			continue
+		}
+		if s != want {
+			t.Errorf("source field not sanitized: got %q, want %q", s, want)
+		}
+		if strings.ContainsAny(s, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f") {
+			t.Errorf("source field still contains control characters: %q", s)
+		}
+	}
+	if !found {
+		t.Fatal("expected a log entry carrying a source field")
 	}
 }

@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -278,4 +279,59 @@ func TestRateLimitMiddleware(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestRateLimitMiddleware_SanitizesClientIPField(t *testing.T) {
+	hook := &logCaptureHook{}
+	attachLogCapture(t, hook)
+
+	// A global limit of zero forces every request to be rejected so the
+	// "rate_limit exceeded" warn log is emitted with a client-controlled IP.
+	cfg := RateLimiterConfig{
+		GlobalLimit:    rate.Limit(0),
+		GlobalBurst:    0,
+		PerClientLimit: rate.Limit(0),
+		PerClientBurst: 0,
+	}
+	handler := RateLimitMiddleware(cfg)
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// X-Forwarded-For with a log-injection payload; the client_ip field must
+	// be sanitized before logging.
+	payload := "203.0.113.1\n[INJECTED] forged=log-line"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", nil)
+	req.Header.Set("X-Forwarded-For", payload)
+	rr := httptest.NewRecorder()
+	handler(next).ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d", rr.Code)
+	}
+
+	want := SanitizeLog(payload)
+	var found bool
+	for _, e := range hook.snapshot() {
+		v, ok := e.Data["client_ip"]
+		if !ok {
+			continue
+		}
+		found = true
+		s, ok := v.(string)
+		if !ok {
+			t.Errorf("client_ip field is not a string: %T", v)
+			continue
+		}
+		if s != want {
+			t.Errorf("client_ip field not sanitized: got %q, want %q", s, want)
+		}
+		if strings.ContainsAny(s, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0b\x0c\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f") {
+			t.Errorf("client_ip field still contains control characters: %q", s)
+		}
+	}
+	if !found {
+		t.Fatal("expected a log entry carrying a client_ip field")
+	}
 }
