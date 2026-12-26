@@ -352,6 +352,84 @@ A targeted `//nolint:<linter>` directive is permitted only when it addresses a d
 
 Suppressing a finding instead of fixing it should be treated as a defect and called out in code review.
 
+### Domain security audit (S14)
+
+This section is the **domain-specific security audit (S14)** for `mcp-paperless-ngx`, produced by the `security` agent per `security-audit.md`. It layers concrete, domain-specific posture on top of the generic baseline (S01–S06, S11–S14) without weakening, redefining, or renumbering it, and without duplicating the generic statements above.
+
+#### Trust boundaries
+
+The system has three trust zones separated by two boundaries:
+
+| Zone | Description | Trusted? |
+|------|-------------|----------|
+| **A — MCP client / model host** | AI assistant behind a reverse proxy; holds the user's Paperless-ngx API token. | Semi-trusted (per-user) |
+| **B — mcp-paperless-ngx process** | Stateless Go server; transparent token relay, never inspects or validates the token. | Trusted (deployment) |
+| **C — Paperless-ngx (upstream)** | External document store: documents, OCR text, metadata. | Semi-trusted (external) |
+
+- **Boundary A→B:** the `Authorization` header (Bearer/Token token) plus JSON-RPC bodies (search filters, IDs). **Authentication/authorization does NOT live here** — this boundary enforces only syntactic constraints (token ≤ 512 B, body ≤ 1 MB, batch ≤ 100).
+- **Boundary B→C:** outbound GET requests to `PAPERLESS_URL` carrying the token as `Authorization: Token <tok>`. **This is where authentication and authorization are enforced** (by Paperless-ngx). Upstream responses are treated as **untrusted** data.
+
+Realistic attackers: a malicious or compromised MCP client (holding a valid or stolen token), a network attacker on A→B if TLS is absent (mitigated at the reverse proxy, S01), and a compromised/malicious Paperless-ngx response on B→C.
+
+#### Domain threat model
+
+| # | Threat | Boundary | Impact | Mitigated? |
+|---|--------|----------|--------|------------|
+| T1 | Token theft / relay to wrong principal | A→B, B→C | Full impersonation of a user; read all documents | **Partially.** Token never logged or stored; forwarded only to the configured `PAPERLESS_URL`; redirects disabled (no 302 forwarding). Relay is transparent by design — the server cannot distinguish principals. |
+| T2 | Token leakage in logs / errors / metrics | A→B | Credential disclosure | **Mitigated.** `Authorization` never logged; token held only in request context; upstream error `detail` truncated to 512 B. |
+| T3 | Log injection via client-controlled headers/body | A→B | Forged log lines, log poisoning | **Mitigated.** All log fields sanitized via `SanitizeLog` (strips 0x00–0x08, 0x0b–0x1f, 0x7f). |
+| T4 | Log injection / content leak via OCR content or names | B→C | Upstream content reflected into logs | **Partially.** Tool-call **arguments** (search filters) are logged at debug level — a search `query` term can be sensitive; response bodies are never logged (only sizes). |
+| T5 | DoS via oversized body / token / batch | A→B | Resource exhaustion | **Mitigated.** body ≤ 1 MB (`MaxBytesReader`), token ≤ 512 B, batch ≤ 100. |
+| T6 | DoS via oversized upstream response (large OCR) | B→C | Memory exhaustion | **⚠ Documented discrepancy — NOT fully mitigated.** See "Response-limit discrepancy" below. |
+| T7 | Amplification (one request → many upstream calls) | A→B→C | Upstream flooding | **Mitigated.** Batch ≤ 100; global + per-client rate limits. |
+| T8 | Rate-limit bypass via spoofed `X-Forwarded-For`/`X-Client-IP` | A→B | Evade per-client throttling | **Partially.** Per-client key is the first XFF / X-Client-IP when present; reliable only if a trusted reverse proxy overwrites these headers. |
+| T9 | Metric cardinality / label injection | A→B | Metrics DoS / pollution | **Mitigated.** Tool-name labels hardcoded at registration (`WrapToolHandler`); no user-controlled label values. |
+| T10 | Unauthenticated metrics disclosure | A→B | Info disclosure (request rates, tool usage) | **Mitigated by deployment only.** `/metrics` on `:8081` has no auth — must be firewalled or loopback-bound. |
+| T11 | SSRF via `PAPERLESS_URL` | B→C | Fetch internal endpoints | **Low risk.** URL is env-config, not user input; request paths are server-side constants. Risk limited to misconfiguration. |
+| T12 | Path traversal via IDs | B→C | Access foreign resources | **Not applicable.** Paths are server-side constants (`/api/documents/{int}/`); integer IDs cannot traverse. |
+| T13 | Sensitive document content returned to caller | B→C | Confidentiality of OCR/metadata | **By design (authorized).** Paperless-ngx enforces authz per token; the server is a read-only relay. Risk is delegated to Paperless-ngx access control. |
+
+#### Data sensitivity classification & C-I-A requirements
+
+| Data class | Sensitivity | Confidentiality | Integrity | Availability |
+|------------|-------------|-----------------|-----------|--------------|
+| Paperless-ngx API tokens | **Secret** | Must never be logged, stored, or emitted (S02/L05). Held only in request context. | Not modified by the server (transparent relay). | — |
+| Documents / OCR content | **Restricted** | Returned only to the authenticated caller; never logged (only sizes). Access control delegated to Paperless-ngx. | Server does not mutate; all tools read-only (no integrity risk). | Subject to the 100 MB response bound (see discrepancy) and upstream availability. |
+| Metadata (titles, tags, correspondents, dates) | **Restricted** | Same as documents. | Read-only. | — |
+| Search queries & filter arguments | **Restricted** | Logged at debug level (L8) — search terms can be sensitive; sanitized against log injection. | Read-only. | — |
+| Metrics (request counts, durations) | **Low/operational** | Exposed unauthenticated on `:8081`; must be network-isolated. | Tool-name labels are hardcoded (no injection). | Metrics availability must not be DoS-able by label injection (mitigated). |
+
+No data is persisted or encrypted at rest by this server (stateless, X04 not applicable); nothing is written to disk. There are **no destructive or mutating operations** (all tools are `readOnlyHint: true`), so HITL (S12) and data-level idempotency (X02) are not required for this domain.
+
+#### Response-limit discrepancy (document ↔ code)
+
+SPEC and middleware comments describe a **streaming** `io.LimitReader` (100 MB). The actual implementation in `infrastructure/paperless/client.go` (`doRequest`) instead buffers the **entire** upstream body via `resp.Bytes()` and only then performs a post-hoc check `len(body) > maxResponseBodySize`. Consequences for the threat model:
+
+- **T6 is only partially mitigated.** A hostile Paperless-ngx (or a compromised upstream) can stream an arbitrarily large body into memory before the size check rejects it, enabling memory exhaustion despite the documented limit.
+- **Remediation (MUST):** replace the post-buffering check with a genuine streaming cap — e.g. `http.MaxBytesReader` on the upstream `resp.Body` or an `io.LimitReader(maxResponseBodySize+1)` wrapped around the body read — so the bound is enforced *during* the read, not after. Update the SPEC statement and the middleware comment to match the code.
+
+#### Domain-specific attack vectors
+
+1. **Credential relay to a wrong principal (T1)** — the server cannot distinguish users; it forwards whatever token it receives. **Requirement:** deploy behind TLS (S01) so tokens are not exposed in transit; ensure `PAPERLESS_URL` points only at the trusted Paperless-ngx host; keep redirects disabled (already done). *Hardens S01/S16.*
+2. **Rate-limit bypass via spoofed proxy headers (T8)** — the per-client throttle keys on the first `X-Forwarded-For` hop, which is client-spoofable unless the reverse proxy overwrites it. **Requirement:** at the reverse proxy, always overwrite `X-Client-IP`/`X-Forwarded-For` (never trust client-supplied values); do not bind rate limiting to spoofable headers in untrusted deployments. *New domain requirement.*
+3. **Upstream content reflected into logs (T4)** — search-query arguments are logged at debug level; OCR/content bodies are not. **Requirement:** keep logging of tool arguments gated behind debug level and treat search terms as potentially sensitive; never log response bodies. *Hardens S02/L05.*
+4. **Metrics exposure (T10)** — unauthenticated `/metrics`. **Requirement:** bind `PROMETHEUS_METRICS_ADDR` to `127.0.0.1` or firewall the port in production. *Hardens S10/S16.*
+5. **Oversized upstream response (T6)** — see discrepancy above. **Requirement:** enforce a streaming read cap on the upstream body. *New domain requirement (hardening of the existing DoS posture).*
+6. **Sensitive search-term disclosure via query-string URL** — search filters are sent to Paperless-ngx in the URL query string. **Requirement:** ensure the B→C hop is HTTPS and the reverse proxy/Paperless-ngx does not log full query strings. *New domain requirement.*
+
+#### Auditor checklist (S14)
+
+- [x] Trust zones and boundaries enumerated and documented (Trust boundaries table).
+- [x] A concrete threat model for this domain recorded (Domain threat model, T1–T13).
+- [x] Every data class the server touches classified, with C-I-A requirements.
+- [x] Domain-specific attack vectors identified beyond the generic baseline.
+- [x] Each vector mapped to a concrete requirement (hardened S-code or new).
+- [x] Sensitive data redaction (S02) and no-secrets-in-logs (L05) confirmed: tokens never logged; error details truncated; search args only at debug.
+- [x] Destructive/irreversible operations flagged with HITL (S12): **none exist** (all tools read-only).
+- [x] Mutating operations carry data-level idempotency (X02): **n/a** (no mutating operations).
+- [x] Filesystem access scoped per S04: **n/a** (no filesystem access).
+- [x] The audit is produced by the `security` agent and embedded verbatim (S14).
+
 ## Development
 
 ### Prerequisites

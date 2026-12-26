@@ -19,7 +19,7 @@ jobs:
 
       - name: Install gremlins
         # make mutation only invokes gremlins; install it here.
-        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.9.1
+        run: go install github.com/go-gremlins/gremlins/cmd/gremlins@v0.9.2
 
       # Жёсткий гейт (нет continue-on-error): make mutation уже кодирует
       # --threshold-efficacy=80 --threshold-mcover=80.
