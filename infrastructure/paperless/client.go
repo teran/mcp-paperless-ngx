@@ -30,6 +30,9 @@ type Client struct {
 	authToken  string
 	httpClient *resty.Client
 	logger     *logrus.Entry
+	// maxBodySize caps the upstream response body (default maxResponseBodySize,
+	// 100 MB). Enforced as a streaming limit during the read (see doRequest).
+	maxBodySize int64
 }
 
 // NewClient creates a new Paperless-ngx API client with the given resty client.
@@ -48,6 +51,14 @@ func NewClient(baseURL, authToken string, httpClient *resty.Client) *Client {
 // tagged with the request_id carried in the request context (see L9).
 func (c *Client) SetLogger(l *logrus.Entry) *Client {
 	c.logger = l
+	return c
+}
+
+// SetMaxBodySize overrides the maximum allowed upstream response body size
+// (default: maxResponseBodySize, 100 MB). Used by tests to exercise the
+// oversize path without transferring the full 100 MB.
+func (c *Client) SetMaxBodySize(n int64) *Client {
+	c.maxBodySize = n
 	return c
 }
 
@@ -253,10 +264,23 @@ func (c *Client) doRequest(ctx context.Context, path string, query url.Values) (
 		return nil, fmt.Errorf("build URL: %w", err)
 	}
 
+	// Effective response-body cap (overridable via SetMaxBodySize for tests).
+	limit := c.maxBodySize
+	if limit <= 0 {
+		limit = maxResponseBodySize
+	}
+
 	req := c.httpClient.R().
 		SetContext(ctx).
 		SetHeader("Authorization", "Token "+c.authToken).
-		SetHeader("Accept", "application/json")
+		SetHeader("Accept", "application/json").
+		// Cap the response body WHILE it is streamed: resty wraps the body in a
+		// limitReadCloser that truncates reads at the limit, so an oversized
+		// upstream body is never fully buffered before being rejected — this
+		// prevents memory-exhaustion DoS (T6). The +1 preserves the existing
+		// "exactly maxResponseBodySize is allowed" boundary: resty truncates at
+		// the limit, and the post-check below rejects the truncation.
+		SetResponseBodyLimit(limit + 1)
 
 	// Forward the request_id from context so server-side and client-side
 	// records can be matched across the wire (see L9).
@@ -292,9 +316,11 @@ func (c *Client) doRequest(ctx context.Context, path string, query url.Values) (
 
 	body := resp.Bytes()
 
-	// Limit response body to 100 MB to prevent memory exhaustion from
-	// oversized responses (e.g. a document with a very large OCR text).
-	if len(body) > maxResponseBodySize {
+	// resty caps reads at limit+1 during streaming (see SetResponseBodyLimit
+	// above), so `body` is at most that many bytes. This check rejects the
+	// oversize case (a body truncated at the cap) to prevent memory exhaustion
+	// from oversized responses (e.g. a document with very large OCR text).
+	if int64(len(body)) > limit {
 		return nil, fmt.Errorf("response body too large: %d bytes", len(body))
 	}
 
