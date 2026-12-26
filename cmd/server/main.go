@@ -81,7 +81,8 @@ func buildHandlers(cfg *config.Config, sharedHTTPClient *resty.Client) serverHan
 		Capabilities: &mcp.ServerCapabilities{ //nolint:exhaustruct
 			Tools: &mcp.ToolCapabilities{ListChanged: false},
 		},
-		Logger: sdkLogger,
+		Instructions: handlers.ServerInstructions,
+		Logger:       sdkLogger,
 	})
 
 	// Create Prometheus registry and metrics collectors.
