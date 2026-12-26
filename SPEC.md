@@ -273,10 +273,10 @@ Extracts the Paperless-ngx API token from the `Authorization` header. Supports b
 
 ### 7. injectClientMiddleware (`cmd/server/main.go`)
 
-Retrieves the token from the context (placed there by `TokenMiddleware`). Creates the Paperless-ngx API client using a shared `http.Client` with:
-- **CheckRedirect** set to `http.ErrUseLastResponse` — prevents credential forwarding via redirects.
+Retrieves the token from the context (placed there by `TokenMiddleware`). Creates the Paperless-ngx API client using a shared `resty` client with:
+- **Redirects disabled** (`resty.RedirectNoPolicy()`) — prevents credential forwarding via redirects.
 - **Shared Transport** with connection pooling (`MaxIdleConns=100`, `IdleConnTimeout=90s`).
-- **LimitReader** (100 MB) on responses to prevent memory exhaustion from oversized OCR text.
+- **Streaming response-body cap** (100 MB): `doRequest` sets `SetResponseBodyLimit(maxResponseBodySize+1)`, so resty truncates reads at the cap *while the body is streamed* and an oversized body is rejected before being fully buffered — prevents memory-exhaustion DoS from oversized OCR text (T6).
 Creates four application services (`DocumentService`, `CorrespondentService`, `DocumentTypeService`, `TagService`), then stores them in the request context for downstream tool handlers. Returns **401 Unauthorized** if the token is absent from context.
 
 No token verification is performed by this server — authentication and authorization are delegated entirely to the Paperless-ngx backend. The MCP server is a transparent proxy for the token.
@@ -333,7 +333,7 @@ Authentication and authorization are handled entirely by the Paperless-ngx backe
 - The `Authorization` header is read-only; it never appears in logs or error messages. The `LoggingMiddleware` explicitly avoids logging header content — only the MCP method name, timing, body sizes, and HTTP status code are recorded.
 - Token length is enforced at 512 bytes maximum in `TokenMiddleware` to prevent DoS via oversized headers.
 - HTTP redirects are disabled (`CheckRedirect: http.ErrUseLastResponse`) — the token cannot be forwarded to an external URL via a 302 response from Paperless-ngx.
-- Response bodies from Paperless-ngx are limited to 100 MB via `io.LimitReader` to prevent memory exhaustion from oversized OCR text.
+- Response bodies from Paperless-ngx are capped at 100 MB *while being streamed*: `doRequest` sets `SetResponseBodyLimit(maxResponseBodySize+1)`, so resty stops reading at the cap and the client rejects an oversized body before it is fully buffered — prevents memory-exhaustion DoS (T6).
 - Global (100 rps) and per-client (10 rps) rate limiting via `RateLimitMiddleware` — configurable via environment variables.
 - Batch JSON-RPC requests are limited to 100 items per batch to prevent amplification attacks.
 - All log strings are sanitized via `handlers.SanitizeLog` — control characters (0x00-0x1f, 0x7f) are stripped to prevent log injection.
@@ -380,7 +380,7 @@ Realistic attackers: a malicious or compromised MCP client (holding a valid or s
 | T3 | Log injection via client-controlled headers/body | A→B | Forged log lines, log poisoning | **Mitigated.** All log fields sanitized via `SanitizeLog` (strips 0x00–0x08, 0x0b–0x1f, 0x7f). |
 | T4 | Log injection / content leak via OCR content or names | B→C | Upstream content reflected into logs | **Partially.** Tool-call **arguments** (search filters) are logged at debug level — a search `query` term can be sensitive; response bodies are never logged (only sizes). |
 | T5 | DoS via oversized body / token / batch | A→B | Resource exhaustion | **Mitigated.** body ≤ 1 MB (`MaxBytesReader`), token ≤ 512 B, batch ≤ 100. |
-| T6 | DoS via oversized upstream response (large OCR) | B→C | Memory exhaustion | **⚠ Documented discrepancy — NOT fully mitigated.** See "Response-limit discrepancy" below. |
+| T6 | DoS via oversized upstream response (large OCR) | B→C | Memory exhaustion | **Mitigated.** `doRequest` sets `SetResponseBodyLimit(maxResponseBodySize+1)`: resty truncates reads at the cap while the body is streamed, so an oversized body is rejected before being fully buffered. |
 | T7 | Amplification (one request → many upstream calls) | A→B→C | Upstream flooding | **Mitigated.** Batch ≤ 100; global + per-client rate limits. |
 | T8 | Rate-limit bypass via spoofed `X-Forwarded-For`/`X-Client-IP` | A→B | Evade per-client throttling | **Partially.** Per-client key is the first XFF / X-Client-IP when present; reliable only if a trusted reverse proxy overwrites these headers. |
 | T9 | Metric cardinality / label injection | A→B | Metrics DoS / pollution | **Mitigated.** Tool-name labels hardcoded at registration (`WrapToolHandler`); no user-controlled label values. |
@@ -401,12 +401,9 @@ Realistic attackers: a malicious or compromised MCP client (holding a valid or s
 
 No data is persisted or encrypted at rest by this server (stateless, X04 not applicable); nothing is written to disk. There are **no destructive or mutating operations** (all tools are `readOnlyHint: true`), so HITL (S12) and data-level idempotency (X02) are not required for this domain.
 
-#### Response-limit discrepancy (document ↔ code)
+#### Response-limit discrepancy (document ↔ code) — RESOLVED
 
-SPEC and middleware comments describe a **streaming** `io.LimitReader` (100 MB). The actual implementation in `infrastructure/paperless/client.go` (`doRequest`) instead buffers the **entire** upstream body via `resp.Bytes()` and only then performs a post-hoc check `len(body) > maxResponseBodySize`. Consequences for the threat model:
-
-- **T6 is only partially mitigated.** A hostile Paperless-ngx (or a compromised upstream) can stream an arbitrarily large body into memory before the size check rejects it, enabling memory exhaustion despite the documented limit.
-- **Remediation (MUST):** replace the post-buffering check with a genuine streaming cap — e.g. `http.MaxBytesReader` on the upstream `resp.Body` or an `io.LimitReader(maxResponseBodySize+1)` wrapped around the body read — so the bound is enforced *during* the read, not after. Update the SPEC statement and the middleware comment to match the code.
+An earlier version of `infrastructure/paperless/client.go` (`doRequest`) buffered the **entire** upstream body via `resp.Bytes()` and only then performed a post-hoc check `len(body) > maxResponseBodySize`, leaving T6 only partially mitigated. **Remediation (MUST) applied:** `doRequest` now sets `SetResponseBodyLimit(maxResponseBodySize + 1)` on the resty request, so resty wraps the body in a streaming `limitReadCloser` that truncates reads at the cap *during* the read (and the cap applies to the decompressed size, guarding against gzip bombs). The existing `int64(len(body)) > limit` check rejects the truncation case deterministically. T6 is now mitigated: an oversized upstream body is never fully buffered before being rejected. The SPEC statements above and the middleware comment now match the code.
 
 #### Domain-specific attack vectors
 
@@ -414,7 +411,7 @@ SPEC and middleware comments describe a **streaming** `io.LimitReader` (100 MB).
 2. **Rate-limit bypass via spoofed proxy headers (T8)** — the per-client throttle keys on the first `X-Forwarded-For` hop, which is client-spoofable unless the reverse proxy overwrites it. **Requirement:** at the reverse proxy, always overwrite `X-Client-IP`/`X-Forwarded-For` (never trust client-supplied values); do not bind rate limiting to spoofable headers in untrusted deployments. *New domain requirement.*
 3. **Upstream content reflected into logs (T4)** — search-query arguments are logged at debug level; OCR/content bodies are not. **Requirement:** keep logging of tool arguments gated behind debug level and treat search terms as potentially sensitive; never log response bodies. *Hardens S02/L05.*
 4. **Metrics exposure (T10)** — unauthenticated `/metrics`. **Requirement:** bind `PROMETHEUS_METRICS_ADDR` to `127.0.0.1` or firewall the port in production. *Hardens S10/S16.*
-5. **Oversized upstream response (T6)** — see discrepancy above. **Requirement:** enforce a streaming read cap on the upstream body. *New domain requirement (hardening of the existing DoS posture).*
+5. **Oversized upstream response (T6)** — **addressed**: `doRequest` enforces a streaming read cap via `SetResponseBodyLimit(maxResponseBodySize+1)` (applied to the decompressed size), so an oversized body is rejected before being fully buffered. *New domain requirement (hardening of the existing DoS posture) — implemented.*
 6. **Sensitive search-term disclosure via query-string URL** — search filters are sent to Paperless-ngx in the URL query string. **Requirement:** ensure the B→C hop is HTTPS and the reverse proxy/Paperless-ngx does not log full query strings. *New domain requirement.*
 
 #### Auditor checklist (S14)

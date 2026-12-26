@@ -2216,3 +2216,91 @@ func TestClient_OutboundLog_HasError_True(t *testing.T) {
 		t.Errorf("has_error = %v (%T), want true", got, got)
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Response-body size cap (T6): the streaming limit must reject oversized
+// bodies while preserving the happy path and error-detail extraction.
+// ---------------------------------------------------------------------------
+
+// TestClient_ResponseBody_WithinLimit_Parses verifies the happy path still works
+// after switching to a streaming body read: a normal (sub-limit) response is
+// parsed as before.
+func TestClient_ResponseBody_WithinLimit_Parses(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		writeJSON(t, w, paginatedResponse([]any{sampleDocumentRaw}))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL)
+	result, err := client.Search(t.Context(), domain.SearchDocumentsParams{Page: 1, PageSize: 25}) //nolint:exhaustruct
+	if err != nil {
+		t.Fatalf("Search() error = %v", err)
+	}
+	if result.Total != 1 {
+		t.Errorf("Total = %d, want 1", result.Total)
+	}
+	if len(result.Results) != 1 {
+		t.Fatalf("len(Results) = %d, want 1", len(result.Results))
+	}
+}
+
+// TestClient_ResponseBody_TooLarge_Rejected verifies that a response body larger
+// than the (test-shrunk) cap is rejected with a "too large" error. It relies on
+// the test setter SetMaxBodySize to keep the payload small and deterministic.
+func TestClient_ResponseBody_TooLarge_Rejected(t *testing.T) {
+	t.Parallel()
+
+	const smallLimit = 4096
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		// Stream a body well over the test limit. Write errors (e.g. broken pipe
+		// once the client stops reading at the cap) are ignored.
+		chunk := strings.Repeat("x", 1024)
+		for range smallLimit/1024 + 4 {
+			if _, err := w.Write([]byte(chunk)); err != nil {
+				return
+			}
+		}
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL).SetMaxBodySize(smallLimit)
+	_, err := client.Search(t.Context(), domain.SearchDocumentsParams{Page: 1, PageSize: 25}) //nolint:exhaustruct
+	if err == nil {
+		t.Fatal("Search() expected too-large error, got nil")
+	}
+	if !strings.Contains(err.Error(), "too large") {
+		t.Errorf("error = %q, want it to mention the body is too large", err)
+	}
+}
+
+// TestClient_ErrorBody_DetailStillExtracted verifies the error path is intact: a
+// 4xx response with a {"detail": "..."} body must still surface the extracted
+// detail after the streaming-cap refactor.
+func TestClient_ErrorBody_DetailStillExtracted(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail":"bad-request-detail"}`))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL)
+	_, err := client.GetByID(t.Context(), 999)
+	if err == nil {
+		t.Fatal("GetByID() expected error, got nil")
+	}
+	if !errors.Is(err, paperless.ErrAPIClient) {
+		t.Errorf("error does not wrap ErrAPIClient: %v", err)
+	}
+	if !strings.Contains(err.Error(), "bad-request-detail") {
+		t.Errorf("error should contain extracted detail, got: %q", err)
+	}
+}
