@@ -262,7 +262,7 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 		reqSize := len(body)
 		mcpMethod := SanitizeLog(mcpRequestMethod(body))
 		args := mcpRequestArgs(body)
-		source := requestSource(r)
+		source := SanitizeLog(requestSource(r))
 
 		// Reject batch requests that exceed MaxBatchSize to prevent
 		// amplification attacks.

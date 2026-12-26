@@ -138,7 +138,7 @@ func RateLimitMiddleware(cfg RateLimiterConfig) func(http.Handler) http.Handler 
 			clientIP := extractClientIP(r)
 			if !rl.Allow(clientIP) {
 				logrus.WithFields(logrus.Fields{
-					"client_ip": clientIP,
+					"client_ip": SanitizeLog(clientIP),
 					"method":    r.Method,
 				}).Warn("rate_limit exceeded")
 				http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
