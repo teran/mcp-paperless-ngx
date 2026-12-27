@@ -277,7 +277,7 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 				"out_bytes":   0,
 				"outcome":     "rejected_batch",
 				"status":      http.StatusBadRequest,
-			})).Debug("mcp_request")
+			})).Info("mcp_request")
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -291,20 +291,34 @@ func LoggingMiddleware(next http.Handler) http.Handler {
 		next.ServeHTTP(lrw, r)
 
 		duration := time.Since(start)
-		// Per-request MCP tool-call log line at debug level (L8/G10) carrying
-		// the request_id/session_id correlation fields (L9).
+		// Per-request MCP access-log line at INFO level (L08), carrying the
+		// request_id/session_id correlation fields (L9). It records only
+		// non-sensitive metadata: the operation (tool), source, duration,
+		// body sizes, outcome and status. Raw tool-call arguments (search
+		// filters) are deliberately NOT logged here — they can contain
+		// sensitive search terms (S14/T4) and are emitted separately at
+		// debug level below (L08 "redacted args").
 		domain.WithSession(r.Context(), logrus.WithFields(logrus.Fields{
 			"http_method": SanitizeLog(r.Method),
 			"path":        SanitizeLog(r.URL.Path),
 			"tool":        mcpMethod,
-			"args":        args,
 			"source":      source,
 			"duration":    duration,
 			"in_bytes":    reqSize,
 			"out_bytes":   lrw.bodySize,
 			"outcome":     outcomeForStatus(lrw.statusCode),
 			"status":      lrw.statusCode,
-		})).Debug("mcp_request")
+		})).Info("mcp_request")
+
+		// Sensitive tool-call arguments (e.g. a full-text search query) are
+		// emitted only at debug level (S14/T4) so they never surface in the
+		// default INFO access log. Sanitized against log injection (T3).
+		if args != nil {
+			domain.WithSession(r.Context(), logrus.WithFields(logrus.Fields{
+				"tool": mcpMethod,
+				"args": args,
+			})).Debug("mcp_request_args")
+		}
 	})
 }
 
