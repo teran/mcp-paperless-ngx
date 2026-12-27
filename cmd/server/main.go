@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
@@ -30,6 +31,19 @@ var (
 	appCommitHash = "none"              //nolint:gochecknoglobals
 	appTimestamp  = "unknown"           //nolint:gochecknoglobals
 )
+
+// repoURL is the public GitHub repository used as the identifying reference in
+// the outbound User-Agent header (P01/N44). It is included only because this
+// repository is public on GitHub.
+const repoURL = "https://github.com/teran/mcp-paperless-ngx"
+
+// buildUserAgent returns the identifying User-Agent for outbound requests in
+// the "app-name/version (reference)" format (P01/N44). appVersion is a git tag
+// or commit injected via ldflags; when it is the default "dev" the header is
+// still non-empty and well-formed.
+func buildUserAgent() string {
+	return fmt.Sprintf("%s/%s (%s)", appName, appVersion, repoURL)
+}
 
 func main() {
 	cfg, err := config.Load()
@@ -263,6 +277,7 @@ func injectClientMiddleware(paperlessURL string, sharedHTTPClient *resty.Client)
 			}
 
 			client := infra.NewClient(paperlessURL, raw, sharedHTTPClient)
+			client.SetUserAgent(buildUserAgent())
 			// Tag outbound client logs with the request_id/session_id from the
 			// request context (L9/G11).
 			client.SetLogger(domain.WithSession(r.Context(), logrus.NewEntry(logrus.StandardLogger())))
