@@ -1096,3 +1096,103 @@ func TestLoggingMiddleware_SanitizesSourceField(t *testing.T) {
 		t.Fatal("expected a log entry carrying a source field")
 	}
 }
+
+func TestLoggingMiddleware_AccessLogAtInfoLevel(t *testing.T) {
+	hook := &logCaptureHook{}
+	attachLogCapture(t, hook)
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := LoggingMiddleware(next)
+
+	// A tools/call carrying a sensitive full-text search term: it must not
+	// surface in the INFO access log, only in the DEBUG args record.
+	body := `{"jsonrpc":"2.0","method":"tools/call","params":{"name":"search_documents","arguments":{"query":"classified-project"}},"id":"1"}`
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rr.Code)
+	}
+
+	var accessEntry *logrus.Entry
+	for _, e := range hook.snapshot() {
+		if e.Message == "mcp_request" {
+			accessEntry = e
+			break
+		}
+	}
+	if accessEntry == nil {
+		t.Fatal("expected an mcp_request access-log entry")
+	}
+	if accessEntry.Level != logrus.InfoLevel {
+		t.Errorf("mcp_request must be logged at info level, got %s", accessEntry.Level)
+	}
+	// L08 "redacted args": the info access log must not carry raw args.
+	if raw, ok := accessEntry.Data["args"]; ok {
+		t.Errorf("info access log must not carry raw args, got %v", raw)
+	}
+	if v, ok := accessEntry.Data["tool"]; !ok || v != "search_documents" {
+		t.Errorf("info access log missing operation (tool) field, got %v", accessEntry.Data["tool"])
+	}
+	if v, ok := accessEntry.Data["outcome"]; !ok || v != "success" {
+		t.Errorf("info access log missing outcome field, got %v", accessEntry.Data["outcome"])
+	}
+
+	// S14/T4: the raw sensitive search term appears only on the debug record.
+	var argsEntry *logrus.Entry
+	for _, e := range hook.snapshot() {
+		if e.Message == "mcp_request_args" {
+			argsEntry = e
+			break
+		}
+	}
+	if argsEntry == nil {
+		t.Fatal("expected a debug-level mcp_request_args entry")
+	}
+	if argsEntry.Level != logrus.DebugLevel {
+		t.Errorf("mcp_request_args must be logged at debug level, got %s", argsEntry.Level)
+	}
+	raw, ok := argsEntry.Data["args"].(string)
+	if !ok {
+		t.Fatalf("args field is not a string: %T", argsEntry.Data["args"])
+	}
+	if !strings.Contains(raw, "classified-project") {
+		t.Errorf("debug args record missing sensitive search term, got %q", raw)
+	}
+}
+
+func TestLoggingMiddleware_RejectedBatchLogsAtInfo(t *testing.T) {
+	hook := &logCaptureHook{}
+	attachLogCapture(t, hook)
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := LoggingMiddleware(next)
+
+	items := make([]string, MaxBatchSize+1)
+	for i := range items {
+		items[i] = `{"jsonrpc":"2.0","method":"ping","id":` + fmt.Sprintf("%d", i+1) + `}`
+	}
+	body := "[" + strings.Join(items, ",") + "]"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(body))
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", rr.Code)
+	}
+
+	for _, e := range hook.snapshot() {
+		if e.Message == "mcp_request" && e.Data["outcome"] == "rejected_batch" {
+			if e.Level != logrus.InfoLevel {
+				t.Errorf("rejected_batch access log must be at info level, got %s", e.Level)
+			}
+			return
+		}
+	}
+	t.Fatal("expected a rejected_batch mcp_request access-log entry at info level")
+}
