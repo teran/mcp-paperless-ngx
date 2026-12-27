@@ -24,6 +24,13 @@ var ErrAPIClient = errors.New("API error")
 // very large OCR text).
 const maxResponseBodySize = 100 << 20
 
+// defaultUserAgent identifies the client in the outbound User-Agent header
+// (P01/N44). It follows the "app-name/version (reference)" convention and is
+// never empty, so the header is always present and well-formed even when a
+// caller does not override it via SetUserAgent. main overrides it with the
+// ldflags-embedded version at construction time.
+const defaultUserAgent = "mcp-paperless-ngx/dev (https://github.com/teran/mcp-paperless-ngx)"
+
 // Client is the Paperless-ngx HTTP client implementing domain repositories.
 type Client struct {
 	baseURL    string
@@ -33,6 +40,9 @@ type Client struct {
 	// maxBodySize caps the upstream response body (default maxResponseBodySize,
 	// 100 MB). Enforced as a streaming limit during the read (see doRequest).
 	maxBodySize int64
+	// userAgent is sent as the identifying User-Agent header on every outbound
+	// request (P01/N44). Never empty: defaults to defaultUserAgent.
+	userAgent string
 }
 
 // NewClient creates a new Paperless-ngx API client with the given resty client.
@@ -43,6 +53,7 @@ func NewClient(baseURL, authToken string, httpClient *resty.Client) *Client {
 		baseURL:    baseURL,
 		authToken:  authToken,
 		httpClient: httpClient,
+		userAgent:  defaultUserAgent,
 	}
 }
 
@@ -59,6 +70,17 @@ func (c *Client) SetLogger(l *logrus.Entry) *Client {
 // oversize path without transferring the full 100 MB.
 func (c *Client) SetMaxBodySize(n int64) *Client {
 	c.maxBodySize = n
+	return c
+}
+
+// SetUserAgent overrides the identifying User-Agent header sent on every
+// outbound request (default: defaultUserAgent). The value is expected to
+// follow the "app-name/version (reference)" convention (P01/N44). An empty
+// value is ignored so the header is never left empty or malformed.
+func (c *Client) SetUserAgent(ua string) *Client {
+	if ua != "" {
+		c.userAgent = ua
+	}
 	return c
 }
 
@@ -272,6 +294,7 @@ func (c *Client) doRequest(ctx context.Context, path string, query url.Values) (
 
 	req := c.httpClient.R().
 		SetContext(ctx).
+		SetHeader("User-Agent", c.userAgent).
 		SetHeader("Authorization", "Token "+c.authToken).
 		SetHeader("Accept", "application/json").
 		// Cap the response body WHILE it is streamed: resty wraps the body in a

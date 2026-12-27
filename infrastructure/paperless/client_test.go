@@ -72,6 +72,65 @@ func assertAcceptHeader(t *testing.T, r *http.Request) {
 	}
 }
 
+// assertUserAgentHeader checks that the User-Agent header is present and
+// follows the "app-name/version (reference)" convention (P01/N44). newClient
+// uses the package default (defaultUserAgent), so the expected value is the
+// default "dev" form.
+func assertUserAgentHeader(t *testing.T, r *http.Request) {
+	t.Helper()
+	ua := r.Header.Get("User-Agent")
+	if ua == "" {
+		t.Error("User-Agent header is empty")
+		return
+	}
+	if !strings.HasPrefix(ua, "mcp-paperless-ngx/") {
+		t.Errorf("User-Agent = %q, want prefix %q", ua, "mcp-paperless-ngx/")
+	}
+	if !strings.Contains(ua, "(https://github.com/teran/mcp-paperless-ngx)") {
+		t.Errorf("User-Agent = %q, want reference %q", ua, "(https://github.com/teran/mcp-paperless-ngx)")
+	}
+}
+
+func TestClient_UserAgent_Default(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		assertUserAgentHeader(t, r)
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		writeJSON(t, w, paginatedResponse([]any{sampleDocumentRaw}))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL)
+	if _, err := client.Search(t.Context(), domain.SearchDocumentsParams{Page: 1, PageSize: 25}); err != nil { //nolint:exhaustruct
+		t.Fatalf("Search() error = %v", err)
+	}
+}
+
+func TestClient_UserAgent_Overridden(t *testing.T) {
+	t.Parallel()
+
+	const wantUA = "mcp-paperless-ngx/v1.2.3 (https://github.com/teran/mcp-paperless-ngx)"
+
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("User-Agent"); got != wantUA {
+			t.Errorf("User-Agent = %q, want %q", got, wantUA)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		writeJSON(t, w, paginatedResponse([]any{sampleDocumentRaw}))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL).SetUserAgent(wantUA)
+	if _, err := client.Search(t.Context(), domain.SearchDocumentsParams{Page: 1, PageSize: 25}); err != nil { //nolint:exhaustruct
+		t.Fatalf("Search() error = %v", err)
+	}
+}
+
 // writeJSON encodes v to w, failing the test on error (errchkjson-safe).
 func writeJSON(t *testing.T, w io.Writer, v any) {
 	t.Helper()
@@ -234,6 +293,7 @@ func TestClient_Search_WithQuery(t *testing.T) {
 	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		assertAuthHeader(t, r)
 		assertAcceptHeader(t, r)
+		assertUserAgentHeader(t, r)
 
 		if r.Method != http.MethodGet {
 			t.Errorf("method = %s, want GET", r.Method)
@@ -536,6 +596,7 @@ func TestClient_GetByID_Existing(t *testing.T) { //nolint:gocognit
 	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
 		assertAuthHeader(t, r)
 		assertAcceptHeader(t, r)
+		assertUserAgentHeader(t, r)
 
 		if r.Method != http.MethodGet {
 			t.Errorf("method = %s, want GET", r.Method)

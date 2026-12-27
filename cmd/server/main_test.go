@@ -14,6 +14,20 @@ import (
 // testHTTPClient is a shared resty client for tests that never follows redirects.
 var testHTTPClient = resty.New().SetRedirectPolicy(resty.RedirectNoPolicy())
 
+// TestBuildUserAgent verifies the outbound User-Agent is non-empty and follows
+// the "app-name/version (reference)" format using the current build version
+// (P01/N44).
+func TestBuildUserAgent(t *testing.T) {
+	ua := buildUserAgent()
+	want := "mcp-paperless-ngx/" + appVersion + " (https://github.com/teran/mcp-paperless-ngx)"
+	if ua != want {
+		t.Errorf("buildUserAgent() = %q, want %q", ua, want)
+	}
+	if ua == "" {
+		t.Error("buildUserAgent() returned an empty string")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // injectClientMiddleware tests
 // ---------------------------------------------------------------------------
