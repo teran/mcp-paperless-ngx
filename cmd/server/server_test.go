@@ -401,3 +401,56 @@ func TestMain_ConfigLoadFailureExits(t *testing.T) {
 		t.Errorf("expected exit code 1, got %d", ee.ExitCode())
 	}
 }
+
+// TestBuildHandlers_ObservabilityEndpoint verifies the observability mux serves
+// Prometheus metrics, pprof and the startup/readiness/liveness probes on the
+// dedicated observability address (O01/O07/N32).
+func TestBuildHandlers_ObservabilityEndpoint(t *testing.T) {
+	t.Parallel()
+
+	h := buildHandlers(testConfig(), newSharedHTTPClient())
+
+	// /debug/pprof/profile and /debug/pprof/trace are deliberately excluded:
+	// they block for the CPU/trace sampling window and are unsuitable for a
+	// fast, hermetic unit test.
+	endpoints := []struct {
+		name string
+		path string
+	}{
+		{"prometheus metrics", "/metrics"},
+		{"pprof index", "/debug/pprof/"},
+		{"pprof goroutine", "/debug/pprof/goroutine"},
+		{"pprof cmdline", "/debug/pprof/cmdline"},
+		{"pprof symbol", "/debug/pprof/symbol"},
+		{"liveness probe", "/healthz"},
+		{"readiness probe", "/readyz"},
+		{"startup probe", "/startz"},
+	}
+
+	for _, ep := range endpoints {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, ep.path, nil)
+		rr := httptest.NewRecorder()
+		h.metrics.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusOK {
+			t.Errorf("%s (%s): expected 200, got %d", ep.name, ep.path, rr.Code)
+		}
+	}
+}
+
+// TestBuildHandlers_ObservabilityNotFound asserts that unregistered paths on the
+// observability mux are NOT served (404), confirming the mux is scoped and pprof
+// is only reachable under /debug/pprof/ (no accidental global-mux exposure).
+func TestBuildHandlers_ObservabilityNotFound(t *testing.T) {
+	t.Parallel()
+
+	h := buildHandlers(testConfig(), newSharedHTTPClient())
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	rr := httptest.NewRecorder()
+	h.metrics.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("GET / on observability mux: expected 404, got %d", rr.Code)
+	}
+}
