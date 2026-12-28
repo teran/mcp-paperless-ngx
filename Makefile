@@ -27,8 +27,11 @@ SERVER ?= mcp-paperless-ngx
 # Ссылка на образ (Remote/HTTP MCP-сервер — таргет применим).
 IMAGE  ?= ghcr.io/teran/mcp-paperless-ngx
 
-# `make container-image push=true` -> добавить --push (нужны IMAGE + creds).
-PUSH   ?= false
+# `make container-image push=true` (или PUSH=true) -> добавить --push (нужны IMAGE + creds).
+# Make чувствителен к регистру имён переменных: CI (master.yml / release.yml) вызывает
+# со строчным `push=true`, поэтому PUSH наследует значение из `push`; пусто/отсутствует
+# -> false (обычный `--load` без публикации).
+PUSH   ?= $(or $(push),false)
 
 # Матрица платформ для образа (совпадает с master.yml / release.yml).
 PLATFORMS ?= linux/amd64,linux/arm64
