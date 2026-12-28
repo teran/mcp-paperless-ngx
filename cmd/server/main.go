@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"syscall"
@@ -76,7 +77,7 @@ func newSharedHTTPClient() *resty.Client {
 }
 
 // serverHandlers bundles the HTTP handlers for the main MCP server and the
-// Prometheus metrics server.
+// observability server (metrics + pprof + probes).
 type serverHandlers struct {
 	main    http.Handler
 	metrics http.Handler
@@ -159,11 +160,40 @@ func buildHandlers(cfg *config.Config, sharedHTTPClient *resty.Client) serverHan
 
 	metricsHandler := handlers.RegisterMetricsOnRegistry(promRegistry)
 
-	return serverHandlers{main: mux, metrics: metricsHandler}
+	// Observability endpoint — Prometheus metrics, pprof profiling and the
+	// startup/readiness/liveness probes all live on the dedicated observability
+	// address (O01/O07/N32), separate from the MCP server.
+	observabilityMux := http.NewServeMux()
+	observabilityMux.Handle("GET /metrics", metricsHandler)
+
+	// pprof (CPU/heap profiling). net/http/pprof's init() only registers on the
+	// default mux, so each handler is registered explicitly here (O07). No
+	// method constraint is applied so profilers can still use POST /symbol and
+	// the /debug/pprof/ subtree can dispatch to sub-profiles by path.
+	observabilityMux.HandleFunc("/debug/pprof/", pprof.Index)
+	observabilityMux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
+	observabilityMux.HandleFunc("/debug/pprof/profile", pprof.Profile)
+	observabilityMux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
+	observabilityMux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+
+	// Startup / readiness / liveness probes (O01). The server is stateless with
+	// no startup outbound dependency (A02), so each probe returns a plain 200.
+	// The main-port /healthz (LB liveness, bypassing middleware) is kept
+	// separately for backward compatibility.
+	probe := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}
+	observabilityMux.HandleFunc("GET /healthz", probe)
+	observabilityMux.HandleFunc("GET /readyz", probe)
+	observabilityMux.HandleFunc("GET /startz", probe)
+
+	return serverHandlers{main: mux, metrics: observabilityMux}
 }
 
-// buildServers constructs the main MCP HTTP server and the Prometheus metrics
-// HTTP server from the given handlers.
+// buildServers constructs the main MCP HTTP server and the observability HTTP
+// server (metrics + pprof + probes) from the given handlers.
 func buildServers(cfg *config.Config, h serverHandlers) (*http.Server, *http.Server) {
 	mainServer := &http.Server{ //nolint:exhaustruct
 		Addr:              cfg.ListenAddr,
@@ -174,12 +204,9 @@ func buildServers(cfg *config.Config, h serverHandlers) (*http.Server, *http.Ser
 		IdleTimeout:       120 * time.Second,
 	}
 
-	metricsMux := http.NewServeMux()
-	metricsMux.Handle("GET /metrics", h.metrics)
-
 	metricsServer := &http.Server{ //nolint:exhaustruct
 		Addr:              cfg.PrometheusMetricsAddr,
-		Handler:           metricsMux,
+		Handler:           h.metrics,
 		ReadHeaderTimeout: 10 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
