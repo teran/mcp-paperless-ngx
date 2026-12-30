@@ -15,6 +15,7 @@ import (
 	"resty.dev/v3"
 
 	"github.com/teran/mcp-paperless-ngx/domain"
+	"github.com/teran/mcp-paperless-ngx/handlers"
 )
 
 var ErrAPIClient = errors.New("API error")
