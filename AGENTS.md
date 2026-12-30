@@ -63,15 +63,18 @@ The server exposes Prometheus metrics on a separate HTTP server (default port `:
 
 ## CI Pipeline
 
-Every commit on any branch is checked by three workflows:
+Every commit on any branch is checked by four workflows:
 
 1. **golangci-lint** — static analysis with `gosec` enabled.
 2. **go test** — unit tests with coverage profile (uploaded as artifact).
 3. **gremlins unleash** — mutation testing across the whole module (`gremlins unleash .`). Runs as a **hard gate** (no `continue-on-error`): the job fails if test efficacy drops below `--threshold-efficacy=80` (currently), blocking the PR until surviving (`LIVED`) mutants are killed by improved tests.
+4. **build & release** — goreleaser snapshot builds and Docker image pushes on `master`, and GitHub Release + Docker image pushes on `v*` tags.
 
 Workflow files:
 - `.github/workflows/ci.yml` — lint + test + coverage upload
 - `.github/workflows/gremlins.yml` — mutation testing
+- `.github/workflows/master.yml` — build + Docker image push on `master`
+- `.github/workflows/release.yml` — GitHub Release + Docker image push on `v*` tags
 
 ## Development Agents
 

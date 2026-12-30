@@ -64,6 +64,9 @@ func TestLoad(t *testing.T) {
 		if cfg.WriteTimeout != 300*time.Second {
 			t.Errorf("WriteTimeout = %v, want %v", cfg.WriteTimeout, 300*time.Second)
 		}
+		if cfg.LogLevel != "info" {
+			t.Errorf("LogLevel = %q, want %q (default)", cfg.LogLevel, "info")
+		}
 	})
 }
 
@@ -150,6 +153,16 @@ func TestLoad_Errors(t *testing.T) {
 			t.Fatal("validateURLHost expected error for unparseable URL")
 		}
 	})
+
+	t.Run("invalid LOG_LEVEL is rejected", func(t *testing.T) {
+		t.Setenv("PAPERLESS_URL", "http://paperless:8000")
+		t.Setenv("LOG_LEVEL", "not-a-level")
+
+		_, err := Load()
+		if err == nil {
+			t.Fatal("Load() expected error for invalid LOG_LEVEL")
+		}
+	})
 }
 
 func TestLoad_Logging(t *testing.T) {
@@ -175,7 +188,7 @@ func TestLoad_Logging(t *testing.T) {
 		}
 	})
 
-	t.Run("logging env vars default to empty when unset", func(t *testing.T) {
+	t.Run("logging defaults to info when unset", func(t *testing.T) {
 		t.Setenv("PAPERLESS_URL", "http://paperless:8000")
 
 		cfg, err := Load()
@@ -183,8 +196,8 @@ func TestLoad_Logging(t *testing.T) {
 			t.Fatalf("Load() returned error: %v", err)
 		}
 
-		if cfg.LogLevel != "" {
-			t.Errorf("LogLevel = %q, want empty (logging disabled)", cfg.LogLevel)
+		if cfg.LogLevel != "info" {
+			t.Errorf("LogLevel = %q, want %q (logging enabled by default)", cfg.LogLevel, "info")
 		}
 		if cfg.LogFilename != "" {
 			t.Errorf("LogFilename = %q, want empty", cfg.LogFilename)

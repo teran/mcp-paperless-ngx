@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,13 +16,18 @@ import (
 	"github.com/teran/mcp-paperless-ngx/config"
 )
 
-func TestSetupLogging_Disabled(t *testing.T) {
+func TestSetupLogging_Default(t *testing.T) {
+	// With LOG_LEVEL unset, logging is enabled by default at INFO level and
+	// writes to stdout (not discarded).
 	cfg := &config.Config{PaperlessURL: "http://x"} // LogLevel unset
 	if err := setupLogging(cfg); err != nil {
 		t.Fatalf("setupLogging() error = %v", err)
 	}
-	if lvl := logrus.StandardLogger().GetLevel(); lvl != logrus.PanicLevel {
-		t.Errorf("expected PanicLevel (disabled), got %v", lvl)
+	if lvl := logrus.StandardLogger().GetLevel(); lvl != logrus.InfoLevel {
+		t.Errorf("expected InfoLevel by default, got %v", lvl)
+	}
+	if out := logrus.StandardLogger().Out; out != os.Stdout {
+		t.Errorf("expected output to be stdout (not discarded), got %T", out)
 	}
 }
 
@@ -39,12 +45,24 @@ func TestSetupLogging_EnabledText(t *testing.T) {
 }
 
 func TestSetupLogging_EnabledJSON(t *testing.T) {
-	cfg := &config.Config{PaperlessURL: "http://x", LogLevel: "info", LogFormat: "json"}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "json.log")
+	cfg := &config.Config{PaperlessURL: "http://x", LogLevel: "info", LogFormat: "json", LogFilename: path}
 	if err := setupLogging(cfg); err != nil {
 		t.Fatalf("setupLogging() error = %v", err)
 	}
-	if _, ok := logrus.StandardLogger().Formatter.(*logrus.JSONFormatter); !ok {
-		t.Errorf("expected JSONFormatter, got %T", logrus.StandardLogger().Formatter)
+
+	logrus.Info("json hello")
+
+	b, err := os.ReadFile(path) //nolint:gosec // path is a t.TempDir() test file, not user input
+	if err != nil {
+		t.Fatalf("read log file: %v", err)
+	}
+	if !json.Valid(b) {
+		t.Fatalf("expected valid JSON log output, got %q", b)
+	}
+	if !bytes.Contains(b, []byte("json hello")) {
+		t.Errorf("expected message in JSON output, got %q", b)
 	}
 }
 

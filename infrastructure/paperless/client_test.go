@@ -2231,6 +2231,64 @@ func TestClient_Error_Detail_Exactly512(t *testing.T) {
 	}
 }
 
+func TestClient_Error_Detail_JSON_Over512Truncated(t *testing.T) {
+	t.Parallel()
+
+	// A JSON detail longer than 512 bytes must be truncated to 512 bytes with
+	// an ellipsis (SPEC: "truncated to 512 B").
+	longDetail := strings.Repeat("x", 600)
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail":"` + longDetail + `"}`))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL)
+	_, err := client.GetByID(t.Context(), 999)
+	if err == nil {
+		t.Fatal("GetByID() expected error, got nil")
+	}
+
+	errStr := err.Error()
+	if !strings.Contains(errStr, strings.Repeat("x", 512)+"...") {
+		t.Errorf("expected 512-byte truncated detail with ellipsis, got: %q", errStr)
+	}
+	if strings.Contains(errStr, strings.Repeat("x", 513)) {
+		t.Errorf("error detail must be truncated to <=512 bytes, got: %q", errStr)
+	}
+}
+
+func TestClient_Error_Detail_JSON_Sanitized(t *testing.T) {
+	t.Parallel()
+
+	// A JSON detail containing a newline and a control char must have them
+	// stripped from the error message (log-injection protection).
+	srv := newTestServer(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"detail":"line1\nline2\u0007bell"}`))
+	})
+	defer srv.Close()
+
+	client := newClient(srv.URL)
+	_, err := client.GetByID(t.Context(), 999)
+	if err == nil {
+		t.Fatal("GetByID() expected error, got nil")
+	}
+
+	errStr := err.Error()
+	if strings.Contains(errStr, "\n") {
+		t.Errorf("error detail must have newlines stripped, got: %q", errStr)
+	}
+	if strings.Contains(errStr, "\x07") {
+		t.Errorf("error detail must have control characters stripped, got: %q", errStr)
+	}
+	if !strings.Contains(errStr, "line1line2bell") {
+		t.Errorf("expected sanitized detail content, got: %q", errStr)
+	}
+}
+
 // ---------------------------------------------------------------------------
 // Outbound per-request logging: has_error field (doRequest)
 // ---------------------------------------------------------------------------

@@ -54,18 +54,23 @@ func TestLogToolSurface_Enabled(t *testing.T) {
 	}
 }
 
-func TestLogToolSurface_Disabled(t *testing.T) {
+func TestLogToolSurface_DefaultEnabled(t *testing.T) {
 	var buf bytes.Buffer
 	logrus.SetOutput(&buf)
 	logrus.SetLevel(logrus.InfoLevel)
 	logrus.SetFormatter(&logrus.TextFormatter{DisableTimestamp: true})
 
-	// N45: поверхность логируется только «when logging is enabled» (гейт L02).
+	// Поверхность логируется всегда: logging включён по умолчанию (L02).
 	cfg := &config.Config{PaperlessURL: "http://x"} // LogLevel не задан
 	logToolSurface(cfg, handlers.RegisteredTools())
 
-	if out := buf.String(); out != "" {
-		t.Errorf("surface log emitted while logging disabled (N45); output:\n%s", out)
+	if out := buf.String(); out == "" {
+		t.Error("surface log must be emitted when logging is default-enabled")
+	}
+	for _, name := range wantToolNames {
+		if !lineContains(buf.String(), name) {
+			t.Errorf("surface log missing tool %q; output:\n%s", name, buf.String())
+		}
 	}
 }
 

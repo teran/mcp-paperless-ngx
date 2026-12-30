@@ -9,6 +9,7 @@ import (
 
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 	"github.com/kelseyhightower/envconfig"
+	"github.com/sirupsen/logrus"
 )
 
 // Config represents the application configuration loaded from environment variables.
@@ -19,7 +20,7 @@ type Config struct {
 	RateLimitGlobal       int           `envconfig:"RATE_LIMIT_GLOBAL" default:"100"`
 	RateLimitPerClient    int           `envconfig:"RATE_LIMIT_PER_CLIENT" default:"10"`
 	WriteTimeout          time.Duration `envconfig:"WRITE_TIMEOUT" default:"300s"`
-	LogLevel              string        `envconfig:"LOG_LEVEL"`
+	LogLevel              string        `envconfig:"LOG_LEVEL" default:"info"`
 	LogFilename           string        `envconfig:"LOG_FILENAME"`
 	LogFormat             string        `envconfig:"LOG_FORMAT"`
 }
@@ -35,6 +36,7 @@ func (c Config) validate() error {
 		validation.Field(&c.RateLimitGlobal, validation.By(validatePositiveInt)),
 		validation.Field(&c.RateLimitPerClient, validation.By(validatePositiveInt)),
 		validation.Field(&c.WriteTimeout, validation.Min(time.Duration(0))),
+		validation.Field(&c.LogLevel, validation.By(validateLogLevel)),
 	)
 }
 
@@ -45,6 +47,20 @@ func validatePositiveInt(value interface{}) error {
 	}
 	if n < 1 {
 		return fmt.Errorf("must be at least 1 (got %d)", n)
+	}
+	return nil
+}
+
+func validateLogLevel(value interface{}) error {
+	s, ok := value.(string)
+	if !ok {
+		return fmt.Errorf("must be a string")
+	}
+	if s == "" {
+		return nil // empty resolves to default INFO level in setupLogging
+	}
+	if _, err := logrus.ParseLevel(s); err != nil {
+		return fmt.Errorf("must be a valid logrus level (got %q)", s)
 	}
 	return nil
 }

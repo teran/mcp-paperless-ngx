@@ -13,24 +13,20 @@ import (
 )
 
 // setupLogging configures the process-wide logrus logger according to L2-L4:
-//   - gated by LOG_LEVEL (when unset, logging is a no-op / disabled);
+//   - defaults to INFO level writing to stdout when LOG_LEVEL is unset
+//     (logging is enabled by default, so the published image emits logs);
 //   - LOG_FILENAME overrides the output file (stdout is the default for the
 //     remote HTTP/SSE transport per the 12-factor methodology);
 //   - LOG_FORMAT=json switches to JSON output, otherwise text with a full
 //     absolute timestamp.
-//
-// When logging is disabled, the standard logger is pointed at io.Discard at
-// Panic level so every log call becomes a no-op.
 func setupLogging(cfg *config.Config) error {
-	if cfg.LogLevel == "" {
-		logrus.SetOutput(io.Discard)
-		logrus.SetLevel(logrus.PanicLevel)
-		return nil
-	}
-
-	lvl, err := logrus.ParseLevel(cfg.LogLevel)
-	if err != nil {
-		return err
+	lvl := logrus.InfoLevel
+	if cfg.LogLevel != "" {
+		parsed, err := logrus.ParseLevel(cfg.LogLevel)
+		if err != nil {
+			return err
+		}
+		lvl = parsed
 	}
 
 	logger := logrus.StandardLogger()
@@ -51,7 +47,7 @@ func setupLogging(cfg *config.Config) error {
 	logger.SetOutput(out)
 
 	if strings.EqualFold(cfg.LogFormat, "json") {
-		logger.SetFormatter(&logrus.JSONFormatter{}) //nolint:exhaustruct
+		logger.SetFormatter(&logrus.JSONFormatter{})
 	} else {
 		logger.SetFormatter(&logrus.TextFormatter{FullTimestamp: true})
 	}
