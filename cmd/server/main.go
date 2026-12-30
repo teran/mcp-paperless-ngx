@@ -5,6 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	// #nosec G108 -- pprof is deliberately served only on the dedicated
+	// observability mux (observabilityMux) bound to PROMETHEUS_METRICS_ADDR
+	// (:8081); the handlers are registered explicitly (O07), http.DefaultServeMux
+	// is never served, and exposure is deployment-mitigated per F2/T10.
 	"net/http/pprof"
 	"os"
 	"os/signal"
