@@ -51,6 +51,9 @@ The server follows a standard hexagonal (ports & adapters) architecture with a m
 | `RATE_LIMIT_GLOBAL`    | No       | `100`   | Global rate limit (requests/second)  |
 | `RATE_LIMIT_PER_CLIENT`| No       | `10`    | Per-client IP rate limit (requests/second) |
 | `WRITE_TIMEOUT`        | No       | `300`   | HTTP write timeout in seconds (0 disables) |
+| `LOG_LEVEL`            | No       | `info`  | Logging level (`debug`, `info`, `warn`, `error`). Logging is enabled by default and writes to stdout; set to change verbosity. |
+| `LOG_FILENAME`         | No       | (empty → stdout) | Optional file path to write logs to instead of stdout. **Caveat:** the Docker image runs as `nobody` (uid 65534) from `scratch`; a path that user cannot write to causes a fatal startup error. |
+| `LOG_FORMAT`           | No       | `text`  | Log output format: `text` or `json`. |
 
 The Paperless-ngx API token is **not** set via environment variables. It is supplied per-request in the `Authorization` header as `Bearer <token>` (the SDK also accepts `Token <token>` for Paperless-ngx compatibility).
 
@@ -220,13 +223,17 @@ Performs a full-text search across all documents.
 
 ## Middleware Chain
 
-The server applies six middleware layers to every HTTP request, executed in this order (outermost first). The first two layers are the cheapest checks and prevent resource exhaustion before any body parsing or token extraction occurs.
+The server applies seven middleware layers to every HTTP request, executed in this order (outermost first). The first two layers are the cheapest checks and prevent resource exhaustion before any body parsing or token extraction occurs.
 
 ### 1. RecoveryMiddleware (`handlers/middleware.go`)
 
 Catches panics in any downstream handler via `defer recover()`, logs the panic, and returns **500 Internal Server Error**. Without this middleware any panic in an HTTP goroutine would crash the entire server.
 
-### 2. MetricsMiddleware (`handlers/metrics.go`)
+### 2. RequestIDMiddleware (`handlers/middleware.go`)
+
+Generates a per-request `request_id` for every request, reusing an inbound `X-Request-ID` header when present (e.g. from a reverse proxy), and threads it through the request context (L9/G11). It also captures the MCP session id from the `Mcp-Session-Id` header into the context when present. Placed as the second layer, directly inside `RecoveryMiddleware`, so the request correlation id is available to every downstream layer (including the client logger and the access-log line).
+
+### 3. MetricsMiddleware (`handlers/metrics.go`)
 
 Tracks the number of in-flight requests using the `mcp_active_requests` Prometheus gauge. The gauge is incremented before calling the next handler and decremented via `defer` — guaranteeing cleanup even if a downstream handler panics. This middleware does **not** read the request body; per-tool metrics (request count and duration) are recorded by `WrapToolHandler` at the handler registration level where the tool name is a hardcoded constant.
 
@@ -240,7 +247,9 @@ Custom Prometheus metrics exposed on the metrics server:
 
 Standard Go runtime metrics (`go_goroutines`, `go_memstats_*`, `go_gc_*`, etc.) are also available at the `/metrics` endpoint.
 
-### 3. RateLimitMiddleware (`handlers/ratelimit.go`)
+The observability server (bound to `PROMETHEUS_METRICS_ADDR`, default `:8081`) serves more than Prometheus metrics. In addition to `GET /metrics` it exposes CPU/heap profiling endpoints under `/debug/pprof/` (`/debug/pprof/`, `/debug/pprof/cmdline`, `/debug/pprof/profile`, `/debug/pprof/symbol`, `/debug/pprof/trace`) and three plain-200 liveness/readiness probes: `GET /healthz`, `GET /readyz`, `GET /startz`. The server is stateless with no startup outbound dependency, so each probe simply returns `{"status":"ok"}`. The main MCP port additionally serves `GET /healthz` (bypassing all middleware, so load balancers and orchestrators always get a 200 while the process is alive). Like the metrics endpoint, the pprof and probe endpoints are served without authentication and must be firewalled or bound to loopback in production.
+
+### 4. RateLimitMiddleware (`handlers/ratelimit.go`)
 
 Implements two-tier token-bucket rate limiting using `golang.org/x/time/rate`:
 - **Global limit** (default 100 rps, configurable via `RATE_LIMIT_GLOBAL`) — prevents overall request flooding.
@@ -248,11 +257,11 @@ Implements two-tier token-bucket rate limiting using `golang.org/x/time/rate`:
 
 Returns **429 Too Many Requests** when the limit is exceeded. Placed early because it is a cheap check — no body reading or header parsing is required.
 
-### 4. BodyLimitMiddleware (`handlers/middleware.go`)
+### 5. BodyLimitMiddleware (`handlers/middleware.go`)
 
 Limits the request body size to 1 MB using `http.MaxBytesReader`, preventing resource exhaustion from large requests. Placed before `LoggingMiddleware` so that `io.ReadAll` in the logging layer is bounded — a maliciously large payload is rejected by `MaxBytesReader` before the logging middleware reads it into memory.
 
-### 5. LoggingMiddleware (`handlers/middleware.go`)
+### 6. LoggingMiddleware (`handlers/middleware.go`)
 
 Reads and buffers the request body to parse the JSON-RPC method name (and tool name for `tools/call` requests). Validates that batch JSON-RPC requests do not exceed `MaxBatchSize` (100), rejecting larger batches with **400 Bad Request** to prevent amplification attacks. Then measures request duration and captures the HTTP status code and response body size via a wrapped `ResponseWriter`. Logs a single line at INFO level with the `mcp_log` prefix:
 
@@ -267,11 +276,11 @@ For `tools/call` requests, the `method` field reports the tool name (e.g. `searc
 
 The `Authorization` header (Bearer token) is **never** logged — only the HTTP method, path, MCP method name, timing, body sizes, and HTTP status code are recorded. All log strings are sanitized via `handlers.SanitizeLog` to remove control characters (0x00-0x1f, 0x7f) that could be used for log injection.
 
-### 6. TokenMiddleware (`handlers/middleware.go`)
+### 7. TokenMiddleware (`handlers/middleware.go`)
 
 Extracts the Paperless-ngx API token from the `Authorization` header. Supports both `Bearer <token>` and `Token <token>` schemes (case-insensitive). The token length is validated against `MaxTokenLength` (512 bytes) to prevent DoS via oversized headers. The raw token string is stored in the request context. Returns **401 Unauthorized** if the header is missing, malformed, or exceeds the maximum length.
 
-### 7. injectClientMiddleware (`cmd/server/main.go`)
+### 8. injectClientMiddleware (`cmd/server/main.go`)
 
 Retrieves the token from the context (placed there by `TokenMiddleware`). Creates the Paperless-ngx API client using a shared `resty` client with:
 - **Redirects disabled** (`resty.RedirectNoPolicy()`) — prevents credential forwarding via redirects.
@@ -286,16 +295,17 @@ No token verification is performed by this server — authentication and authori
 1. MCP Client sends a POST request to the Streamable HTTP endpoint.
 2. The `Authorization: Bearer <paperless-api-token>` header is included in the request.
 3. `RecoveryMiddleware` wraps the chain — catches any panic in downstream layers.
-4. `MetricsMiddleware` increments the `mcp_active_requests` gauge (no body reads).
-5. `RateLimitMiddleware` checks the request against global and per-client rate limits. Returns **429 Too Many Requests** if exceeded.
-6. `BodyLimitMiddleware` enforces the 1 MB request body limit, preventing large payloads from reaching downstream layers.
-7. `LoggingMiddleware` reads and buffers the bounded body, records the MCP method name and request size, validates batch size (max 100), and starts the duration timer (without logging the token).
-8. `TokenMiddleware` extracts the token from the header (validates length ≤ 512 bytes) and stores it in the request context.
-9. `injectClientMiddleware` creates a Paperless-ngx API client with a shared `http.Client` (connection pooling, redirect protection, response body limit), and builds application services, storing them in the context.
-10. Tool handlers retrieve services from context and call the Paperless-ngx API using the token. Each tool handler is wrapped with `WrapToolHandler` which records per-tool metrics (request counter and duration histogram) with the hardcoded tool name.
-11. On response, `LoggingMiddleware` emits the INFO log line with duration, response size, and HTTP status.
-12. On completion, `MetricsMiddleware` decrements the `mcp_active_requests` gauge (via deferred call).
-13. The token is never stored on the server — it exists only as long as the request is being processed.
+4. `RequestIDMiddleware` generates (or reuses an inbound `X-Request-ID`) a per-request `request_id` and captures `Mcp-Session-Id` into the request context.
+5. `MetricsMiddleware` increments the `mcp_active_requests` gauge (no body reads).
+6. `RateLimitMiddleware` checks the request against global and per-client rate limits. Returns **429 Too Many Requests** if exceeded.
+7. `BodyLimitMiddleware` enforces the 1 MB request body limit, preventing large payloads from reaching downstream layers.
+8. `LoggingMiddleware` reads and buffers the bounded body, records the MCP method name and request size, validates batch size (max 100), and starts the duration timer (without logging the token).
+9. `TokenMiddleware` extracts the token from the header (validates length ≤ 512 bytes) and stores it in the request context.
+10. `injectClientMiddleware` creates a Paperless-ngx API client with a shared `http.Client` (connection pooling, redirect protection, response body limit), and builds application services, storing them in the context.
+11. Tool handlers retrieve services from context and call the Paperless-ngx API using the token. Each tool handler is wrapped with `WrapToolHandler` which records per-tool metrics (request counter and duration histogram) with the hardcoded tool name.
+12. On response, `LoggingMiddleware` emits the INFO log line with duration, response size, and HTTP status.
+13. On completion, `MetricsMiddleware` decrements the `mcp_active_requests` gauge (via deferred call).
+14. The token is never stored on the server — it exists only as long as the request is being processed.
 
 ## Error Handling
 
@@ -453,11 +463,12 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 
 ### Quality gates (CI pipeline)
 
-Every commit on any branch is checked by three workflows:
+Every commit on any branch is checked by four workflows:
 
 1. **golangci-lint** — static analysis with `gosec` enabled.
 2. **go test** — unit tests with coverage profile.
 3. **gremlins unleash** — mutation testing as a **hard gate**: the build fails if test efficacy falls below the configured threshold (see [Mutation testing](#mutation-testing-gremlins)).
+4. **Build & release** — goreleaser snapshot builds and Docker image pushes on `master` (`master.yml`), and GitHub Release + Docker image pushes on `v*` tags (`release.yml`).
 
 ### Test-driven development (TDD) workflow
 
@@ -495,13 +506,14 @@ Current coverage by package (measured in CI, updated after each pipeline run; re
 | Package                     | Coverage |
 |-----------------------------|----------|
 | `application`               | 100.0%   |
-| `cmd/server`                | 28.6%    |
+| `cmd/server`                | 93.4%    |
 | `config`                    | 100.0%   |
-| `domain`                    | no stmts |
-| `handlers`                  | 92.5%    |
-| `infrastructure/paperless`  | 93.0%    |
+| `domain`                    | 100.0%   |
+| `handlers`                  | 99.2%    |
+| `infrastructure/paperless`  | 100.0%   |
+| **Total**                   | **98.5%**|
 
-> **Note:** the percentages above are point-in-time values captured at a previous CI run. They are illustrative, not authoritative. Actual, current coverage figures are generated by `go test -coverprofile=coverage.out -count=1 ./...` and must be refreshed from the most recent CI coverage artifact — do not treat these numbers as live guarantees.
+> **Note:** the percentages above are point-in-time values captured from the committed `coverage.out`. They are illustrative, not authoritative. The CI gate is a single global floor of **95%** (`COVERAGE_THRESHOLD=95` in the Makefile / `ci.yml`) applied to the overall `total:` line — not per-package. Actual, current coverage figures are generated by `go test -coverprofile=coverage.out -count=1 ./...` and must be refreshed from the most recent CI coverage artifact — do not treat these numbers as live guarantees.
 
 ### Mutation testing (gremlins)
 

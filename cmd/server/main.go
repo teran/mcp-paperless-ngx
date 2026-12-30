@@ -27,10 +27,10 @@ import (
 // Build-time variables injected by goreleaser (via ldflags). These follow the
 // B2 convention: appName, appVersion, appCommitHash, appTimestamp.
 var (
-	appName       = "mcp-paperless-ngx" //nolint:gochecknoglobals
-	appVersion    = "dev"               //nolint:gochecknoglobals
-	appCommitHash = "none"              //nolint:gochecknoglobals
-	appTimestamp  = "unknown"           //nolint:gochecknoglobals
+	appName       = "mcp-paperless-ngx"
+	appVersion    = "dev"
+	appCommitHash = "none"
+	appTimestamp  = "unknown"
 )
 
 // repoURL is the public GitHub repository used as the identifying reference in
@@ -68,7 +68,7 @@ func newSharedHTTPClient() *resty.Client {
 		SetRetryCount(2).
 		SetRetryWaitTime(200 * time.Millisecond).
 		SetRedirectPolicy(resty.RedirectNoPolicy()).
-		SetTransport(&http.Transport{ //nolint:exhaustruct
+		SetTransport(&http.Transport{
 			MaxIdleConns:       100,
 			IdleConnTimeout:    90 * time.Second,
 			DisableCompression: false,
@@ -89,11 +89,11 @@ func buildHandlers(cfg *config.Config, sharedHTTPClient *resty.Client) serverHan
 	// Create the MCP server instance. When logging is enabled, wire the SDK's
 	// slog logger into logrus (L7/N25) so SDK-level events are visible.
 	sdkLogger := slogAdapter()
-	srv := mcp.NewServer(&mcp.Implementation{ //nolint:exhaustruct
+	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    appName,
 		Version: appVersion,
-	}, &mcp.ServerOptions{ //nolint:exhaustruct
-		Capabilities: &mcp.ServerCapabilities{ //nolint:exhaustruct
+	}, &mcp.ServerOptions{
+		Capabilities: &mcp.ServerCapabilities{
 			Tools: &mcp.ToolCapabilities{ListChanged: false},
 		},
 		Instructions: handlers.ServerInstructions,
@@ -112,7 +112,7 @@ func buildHandlers(cfg *config.Config, sharedHTTPClient *resty.Client) serverHan
 		func(r *http.Request) *mcp.Server {
 			return srv
 		},
-		&mcp.StreamableHTTPOptions{ //nolint:exhaustruct
+		&mcp.StreamableHTTPOptions{
 			Stateless: true,
 		},
 	)
@@ -195,7 +195,7 @@ func buildHandlers(cfg *config.Config, sharedHTTPClient *resty.Client) serverHan
 // buildServers constructs the main MCP HTTP server and the observability HTTP
 // server (metrics + pprof + probes) from the given handlers.
 func buildServers(cfg *config.Config, h serverHandlers) (*http.Server, *http.Server) {
-	mainServer := &http.Server{ //nolint:exhaustruct
+	mainServer := &http.Server{
 		Addr:              cfg.ListenAddr,
 		Handler:           h.main,
 		ReadHeaderTimeout: 30 * time.Second,
@@ -204,7 +204,7 @@ func buildServers(cfg *config.Config, h serverHandlers) (*http.Server, *http.Ser
 		IdleTimeout:       120 * time.Second,
 	}
 
-	metricsServer := &http.Server{ //nolint:exhaustruct
+	metricsServer := &http.Server{
 		Addr:              cfg.PrometheusMetricsAddr,
 		Handler:           h.metrics,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -219,18 +219,17 @@ func buildServers(cfg *config.Config, h serverHandlers) (*http.Server, *http.Ser
 // until a shutdown signal or a fatal server error is received, then shuts both
 // servers down gracefully.
 func run(cfg *config.Config) error {
-	// Configure logging per L2-L4: gated by LOG_LEVEL (disabled by default),
-	// LOG_FILENAME override, LOG_FORMAT=json. When disabled, logrus is a no-op.
+	// Configure logging per L2-L4: defaults to INFO on stdout, with
+	// LOG_FILENAME override and LOG_FORMAT=json support.
 	if err := setupLogging(cfg); err != nil {
 		return err
 	}
 
-	// B5/L6: when logging is enabled, the startup banner is the very first log
-	// line, using the build metadata embedded at build time (B2).
-	if cfg.LogLevel != "" {
-		logrus.Infof("Starting %s/%s (commit: %s; built at %s)",
-			appName, appVersion, appCommitHash, appTimestamp)
-	}
+	// B5/L6: the startup banner is the very first log line, using the build
+	// metadata embedded at build time (B2). It is always emitted because
+	// logging is enabled by default.
+	logrus.Infof("Starting %s/%s (commit: %s; built at %s)",
+		appName, appVersion, appCommitHash, appTimestamp)
 
 	sharedHTTPClient := newSharedHTTPClient()
 

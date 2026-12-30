@@ -35,7 +35,7 @@
     <img src="https://img.shields.io/badge/MCP-Streamable%20HTTP-8A2BE2?logo=protocol" alt="MCP">
   </a>
   <a href="https://github.com/teran/mcp-paperless-ngx/actions/workflows/ci.yml">
-    <img src="https://img.shields.io/badge/coverage-98%25-brightgreen" alt="Test Coverage">
+    <img src="https://img.shields.io/badge/coverage-98.5%25-brightgreen" alt="Test Coverage">
   </a>
   <a href="https://github.com/teran/mcp-paperless-ngx/actions/workflows/ci.yml">
     <img src="https://img.shields.io/badge/gosec-passing-brightgreen" alt="gosec">
@@ -93,7 +93,7 @@ The build pipeline is engineered for production deployment in regulated environm
 | **Distroless base image** | `FROM scratch` — no shell, no package manager, no utilities |
 | **Static binary** | `CGO_ENABLED=0` — no libc, no dynamic linking |
 | **Multi-arch** | linux/amd64 + linux/arm64 |
-| **Read-only root filesystem** | Supported (container flag `--read-only`) — the server writes nothing to disk |
+| **Read-only root filesystem** | Supported (container flag `--read-only`) — the server writes nothing to disk by default (when `LOG_FILENAME` is not set) |
 | **Drop all capabilities** | Supported (container flag `--cap-drop=ALL`) |
 | **Network isolation** | Two ports (MCP `:8080` + metrics `:8081`) — metrics endpoint must be firewalled or bound to loopback |
 | **Non-root user** | Default (`USER 65534:65534` in Dockerfile) — drops root at runtime |
@@ -138,6 +138,9 @@ Search documents, full-text search, list tags, find correspondents — all the o
 | `RATE_LIMIT_GLOBAL`        | No       | `100`   | Global rate limit (requests/second)      |
 | `RATE_LIMIT_PER_CLIENT`    | No       | `10`    | Per-client IP rate limit (requests/second) |
 | `WRITE_TIMEOUT`            | No       | `300`   | HTTP write timeout in seconds (0 disables) |
+| `LOG_LEVEL`                | No       | `info`  | Logging level (`debug`, `info`, `warn`, `error`). Logging is enabled by default and writes to stdout; set to change verbosity. |
+| `LOG_FILENAME`             | No       | (empty → stdout) | Optional file path to write logs to instead of stdout. **Caveat:** the Docker image runs as `nobody` (uid 65534) from `scratch`; a path that user cannot write to causes a fatal startup error. |
+| `LOG_FORMAT`               | No       | `text`  | Log output format: `text` or `json`. |
 
 The Paperless-ngx API token is supplied by the MCP client in the `Authorization` header:
 ```
@@ -145,6 +148,16 @@ Authorization: Bearer <your-paperless-api-token>
 ```
 
 > **Behind a reverse proxy?** Ensure the proxy forwards the real client IP via `proxy_set_header X-Client-IP $remote_addr;` — the rate limiter uses this header (highest priority), then `X-Forwarded-For`, then `RemoteAddr`.
+
+## Observability
+
+The observability server (bound to `PROMETHEUS_METRICS_ADDR`, default `:8081`) serves:
+
+- `GET /metrics` — Prometheus metrics (Go runtime + per-tool MCP metrics)
+- `/debug/pprof/...` — CPU/heap profiling (`cmdline`, `profile`, `symbol`, `trace`)
+- `GET /healthz`, `GET /readyz`, `GET /startz` — liveness/readiness/startup probes (each returns `{"status":"ok"}`)
+
+The main MCP port additionally serves `GET /healthz` (bypassing all middleware, so load balancers always get a 200 while the process is alive). All observability endpoints are unauthenticated — bind `PROMETHEUS_METRICS_ADDR` to `127.0.0.1` or firewall the port in production.
 
 ## MCP Tools
 
@@ -165,7 +178,11 @@ Authorization: Bearer <your-paperless-api-token>
 export PAPERLESS_URL=http://localhost:8000
 export LISTEN_ADDR=:8080
 
-# 2. Build and run the server (choose one)
+# 2. (Optional) Adjust logging. Logging is ON by default at INFO to stdout;
+#    set LOG_LEVEL to change verbosity (see Configuration table).
+export LOG_LEVEL=info
+
+# 3. Build and run the server (choose one)
 #    Option A: using go build (simpler, no extra tools)
 go build -o mcp-paperless-ngx ./cmd/server
 ./mcp-paperless-ngx
@@ -174,7 +191,7 @@ go build -o mcp-paperless-ngx ./cmd/server
 #    goreleaser build --snapshot --clean
 #    ./dist/mcp-paperless-ngx_linux_amd64_v1/mcp-paperless-ngx
 
-# 3. Configure your MCP client to connect:
+# 4. Configure your MCP client to connect:
 #    Endpoint: http://localhost:8080/mcp
 #    Headers:  Authorization: Bearer <your-paperless-api-token>
 ```
@@ -223,13 +240,14 @@ When using `goreleaser`, binaries are placed in the `dist/` directory.
 
 ### CI Pipeline
 
-Every commit on any branch is checked by three quality gates:
+Every commit on any branch is checked by four quality gates:
 
 | Gate | Workflow | Status |
 |------|----------|--------|
 | 🔍 golangci-lint | `.github/workflows/ci.yml` | ✅ Blocks PR |
 | 🧪 go test | `.github/workflows/ci.yml` | ✅ Blocks PR |
 | 🧟 gremlins unleash | `.github/workflows/gremlins.yml` | ✅ Blocks PR (efficacy ≥ 80%) |
+| 📦 build & release | `.github/workflows/master.yml` + `.github/workflows/release.yml` | 🔁 goreleaser build + Docker image push on `master` and on `v*` tags |
 
 ### Linting
 
@@ -255,11 +273,14 @@ go tool cover -func=coverage.out
 | Package                     | Coverage |
 |-----------------------------|----------|
 | `application`               | 100.0%   |
-| `cmd/server`                | 28.6%    |
+| `cmd/server`                | 93.4%    |
 | `config`                    | 100.0%   |
-| `domain`                    | no stmts |
-| `handlers`                  | 92.5%    |
-| `infrastructure/paperless`  | 93.0%    |
+| `domain`                    | 100.0%   |
+| `handlers`                  | 99.2%    |
+| `infrastructure/paperless`  | 100.0%   |
+| **Total**                   | **98.5%**|
+
+> **Note:** these are point-in-time values from the committed `coverage.out`, illustrative not authoritative. The CI gate is a single global **95%** floor (`COVERAGE_THRESHOLD=95`) on the overall `total:` line, not per-package. Regenerate with `go test -coverprofile=coverage.out -count=1 ./...`.
 
 ### Mutation testing (gremlins)
 

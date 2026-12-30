@@ -387,7 +387,13 @@ func extractErrorDetail(body []byte, statusCode int) string {
 		Detail string `json:"detail"`
 	}
 	if json.Unmarshal(body, &errResp) == nil && errResp.Detail != "" {
-		return errResp.Detail
+		// Sanitize (strip control chars incl. \n) and truncate to 512 bytes,
+		// mirroring the fallback path (SPEC T2/L05).
+		detail := domain.SanitizeLog(errResp.Detail)
+		if len(detail) > 512 {
+			detail = detail[:512] + "..."
+		}
+		return detail
 	}
 
 	// Fallback: take first line, sanitize.

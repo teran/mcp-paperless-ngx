@@ -131,5 +131,5 @@ func statusCodeToClass(code int) string {
 // node_exporter or other system-level agents when needed.
 func RegisterMetricsOnRegistry(reg *prometheus.Registry) http.Handler {
 	reg.MustRegister(collectors.NewGoCollector())
-	return promhttp.HandlerFor(reg, promhttp.HandlerOpts{}) //nolint:exhaustruct
+	return promhttp.HandlerFor(reg, promhttp.HandlerOpts{})
 }
