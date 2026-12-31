@@ -42,6 +42,10 @@ PLATFORMS ?= linux/amd64,linux/arm64
 GOVULNDB ?=
 VULNDB_FLAG := $(if $(GOVULNDB),-db=$(GOVULNDB))
 
+# Версия gosec (закреплена, чтобы локальный `make lint` == CI). go run @version
+# гарантирует одну и ту же версию независимо от установленной в PATH.
+GOSEC_VERSION ?= v2.31.0
+
 # Порог покрытия (как в .github/workflows/ci.yml).
 COVERAGE_THRESHOLD ?= 95
 
@@ -115,7 +119,7 @@ lint:
 	golangci-lint run --config .golangci.yml ./...
 	govulncheck $(VULNDB_FLAG) ./...
 	go-arch-lint check
-	gosec -quiet ./...
+	go run github.com/securego/gosec/v2/cmd/gosec@$(GOSEC_VERSION) -quiet ./...
 
 ## Опционально — проверка форматирования gofumpt.
 fmt:
