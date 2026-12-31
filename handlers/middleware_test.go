@@ -1196,3 +1196,106 @@ func TestLoggingMiddleware_RejectedBatchLogsAtInfo(t *testing.T) {
 	}
 	t.Fatal("expected a rejected_batch mcp_request access-log entry at info level")
 }
+
+// controlChars — C0 (0x00-0x08, 0x0a-0x1f) + DEL (0x7f), которые вырезает
+// SanitizeLog; санитизированное значение не должно содержать ни одного
+// (горизонтальная табуляция 0x09 сохраняется по дизайну).
+const controlChars = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f"
+
+func TestRequestIDMiddleware_KeepsNormalIDsUnchanged(t *testing.T) {
+	t.Parallel()
+
+	var gotID, gotSID string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotID = domain.RequestIDFromContext(r.Context())
+		gotSID = domain.SessionIDFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	})
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	req.Header.Set("X-Request-ID", "normal-request-123")
+	req.Header.Set("Mcp-Session-Id", "normal-session-abc")
+	rr := httptest.NewRecorder()
+	RequestIDMiddleware(next).ServeHTTP(rr, req)
+
+	if gotID != "normal-request-123" {
+		t.Errorf("request_id = %q, want %q", gotID, "normal-request-123")
+	}
+	if gotSID != "normal-session-abc" {
+		t.Errorf("session_id = %q, want %q", gotSID, "normal-session-abc")
+	}
+}
+
+func TestRequestIDMiddleware_SanitizesInboundIDs(t *testing.T) {
+	hook := &logCaptureHook{}
+	attachLogCapture(t, hook)
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := domain.RequestIDFromContext(r.Context()); strings.ContainsAny(got, controlChars) {
+			t.Errorf("context request_id contains control chars: %q", got)
+		}
+		if got := domain.SessionIDFromContext(r.Context()); strings.ContainsAny(got, controlChars) {
+			t.Errorf("context session_id contains control chars: %q", got)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := RequestIDMiddleware(LoggingMiddleware(next))
+
+	evilID := "evil\nFAKE_LOG=1"
+	evilSID := "sess\x1b[31mINJECT\x7f"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/",
+		strings.NewReader(`{"jsonrpc":"2.0","method":"initialize","params":{},"id":"1"}`))
+	req.Header.Set("X-Request-ID", evilID)
+	req.Header.Set("Mcp-Session-Id", evilSID)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rr.Code)
+	}
+
+	// SPEC T3: поля request_id/session_id, эмитенные в каждой строке
+	// mcp_request, обязаны быть свободны от control-символов (нет log injection).
+	wantID := SanitizeLog(evilID)
+	wantSID := SanitizeLog(evilSID)
+	var found bool
+	for _, e := range hook.snapshot() {
+		if e.Message != "mcp_request" {
+			continue
+		}
+		found = true
+		if v, ok := e.Data["request_id"]; ok {
+			s, ok := v.(string)
+			if !ok {
+				t.Errorf("request_id not a string: %T", v)
+				continue
+			}
+			if s != wantID {
+				t.Errorf("emitted request_id = %q, want sanitized %q", s, wantID)
+			}
+			if strings.ContainsAny(s, controlChars) {
+				t.Errorf("emitted request_id still contains control chars: %q", s)
+			}
+		} else {
+			t.Error("mcp_request entry missing request_id field")
+		}
+		if v, ok := e.Data["session_id"]; ok {
+			s, ok := v.(string)
+			if !ok {
+				t.Errorf("session_id not a string: %T", v)
+				continue
+			}
+			if s != wantSID {
+				t.Errorf("emitted session_id = %q, want sanitized %q", s, wantSID)
+			}
+			if strings.ContainsAny(s, controlChars) {
+				t.Errorf("emitted session_id still contains control chars: %q", s)
+			}
+		} else {
+			t.Error("mcp_request entry missing session_id field")
+		}
+	}
+	if !found {
+		t.Fatal("expected an mcp_request access-log entry")
+	}
+}

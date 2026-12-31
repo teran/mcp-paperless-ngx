@@ -488,6 +488,16 @@ Realistic attackers: a malicious or compromised MCP client (holding a valid or s
 
 No data is persisted or encrypted at rest by this server (stateless, X04 not applicable); nothing is written to disk. There are **no destructive or mutating operations** (all tools are `readOnlyHint: true`), so HITL (S12) and data-level idempotency (X02) are not required for this domain.
 
+#### S02 annotation-based redaction — deliberate deviation (documented)
+
+mcp-paperless-ngx does **not** implement annotation-based redaction (a typed `Token` value carrying `secret:true` metadata and a shared `Redact()` helper). This is a deliberate deviation from the generic S02 baseline, with the following justification:
+
+- The Paperless-ngx API token is the only secret value the server handles. It is held in the request context as a plain `string` under an unexported, package-private context key (`paperlessClientKey{}`), which already provides type safety: no other package can read or collide with the key.
+- The token is **never logged, stored, emitted, or reflected into errors or metrics**: `Authorization` is consumed only by `TokenMiddleware`, relayed verbatim to `PAPERLESS_URL`, and excluded from every log line (L05/T1/T2). Response bodies and error `detail` are truncated and never contain the token.
+- Because no secret field ever reaches a serialization/log path, a redaction helper would have nothing to redact; adding one (and a typed token) would add ceremony and tests without changing any observable security property.
+
+**Guarded invariant (regression check):** if a future change ever causes the token (or any value derived from it) to be logged, stored, or emitted, that change must first introduce annotation-based redaction (typed secret type + `Redact()` helper) and a test asserting the redacted form is what reaches the sink. Until then, the plain-string approach is retained.
+
 #### Response-limit discrepancy (document ↔ code) — RESOLVED
 
 An earlier version of `infrastructure/paperless/client.go` (`doRequest`) buffered the **entire** upstream body via `resp.Bytes()` and only then performed a post-hoc check `len(body) > maxResponseBodySize`, leaving T6 only partially mitigated. **Remediation (MUST) applied:** `doRequest` now sets `SetResponseBodyLimit(maxResponseBodySize + 1)` on the resty request, so resty wraps the body in a streaming `limitReadCloser` that truncates reads at the cap *during* the read (and the cap applies to the decompressed size, guarding against gzip bombs). The existing `int64(len(body)) > limit` check rejects the truncation case deterministically. T6 is now mitigated: an oversized upstream body is never fully buffered before being rejected. The SPEC statements above and the middleware comment now match the code.

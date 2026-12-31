@@ -2,6 +2,7 @@ package domain
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -99,4 +100,35 @@ func TestWithSession(t *testing.T) {
 			t.Error("request_id field should be absent")
 		}
 	})
+}
+
+func TestWithRequestID_SanitizesLogInjection(t *testing.T) {
+	t.Parallel()
+
+	evil := "evil\nFAKE_LOG=1"
+	ctx := WithRequestID(context.Background(), evil)
+	got := RequestIDFromContext(ctx)
+	if got == evil {
+		t.Error("expected the stored request_id to be sanitized, got raw value")
+	}
+	if got != SanitizeLog(evil) {
+		t.Errorf("RequestIDFromContext = %q, want sanitized %q", got, SanitizeLog(evil))
+	}
+	if strings.ContainsAny(got, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f") {
+		t.Errorf("request_id still contains control characters: %q", got)
+	}
+}
+
+func TestWithSessionID_SanitizesLogInjection(t *testing.T) {
+	t.Parallel()
+
+	evil := "sess\x1b[31mANSI\x7fINJECT"
+	ctx := WithSessionID(context.Background(), evil)
+	got := SessionIDFromContext(ctx)
+	if got != SanitizeLog(evil) {
+		t.Errorf("SessionIDFromContext = %q, want sanitized %q", got, SanitizeLog(evil))
+	}
+	if strings.ContainsAny(got, "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f") {
+		t.Errorf("session_id still contains control characters: %q", got)
+	}
 }
