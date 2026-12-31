@@ -16,7 +16,9 @@ type (
 // component handling the request can read it without threading it through
 // signatures (see RequestIDFromContext).
 func WithRequestID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, requestIDCtxKey{}, id)
+	// T3: sanitize before storing so the request_id log field can never carry
+	// control characters (log injection via an inbound X-Request-ID header).
+	return context.WithValue(ctx, requestIDCtxKey{}, SanitizeLog(id))
 }
 
 // RequestIDFromContext returns the request_id stored in ctx, or "" if none.
@@ -28,7 +30,9 @@ func RequestIDFromContext(ctx context.Context) string {
 // WithSessionID returns a copy of ctx carrying the given session_id (e.g. the
 // MCP session identifier received from the client).
 func WithSessionID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, sessionIDCtxKey{}, id)
+	// T3: sanitize before storing so the session_id log field can never carry
+	// control characters (log injection via an inbound Mcp-Session-Id header).
+	return context.WithValue(ctx, sessionIDCtxKey{}, SanitizeLog(id))
 }
 
 // SessionIDFromContext returns the session_id stored in ctx, or "" if none.

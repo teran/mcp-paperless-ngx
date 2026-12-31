@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -1195,4 +1196,107 @@ func TestLoggingMiddleware_RejectedBatchLogsAtInfo(t *testing.T) {
 		}
 	}
 	t.Fatal("expected a rejected_batch mcp_request access-log entry at info level")
+}
+
+// controlChars â C0 (0x00-0x08, 0x0a-0x1f) + DEL (0x7f), ÐºÐ¾ÑÐ¾ÑÑÐµ Ð²ÑÑÐµÐ·Ð°ÐµÑ
+// SanitizeLog; ÑÐ°Ð½Ð¸ÑÐ¸Ð·Ð¸ÑÐ¾Ð²Ð°Ð½Ð½Ð¾Ðµ Ð·Ð½Ð°ÑÐµÐ½Ð¸Ðµ Ð½Ðµ Ð´Ð¾Ð»Ð¶Ð½Ð¾ ÑÐ¾Ð´ÐµÑÐ¶Ð°ÑÑ Ð½Ð¸ Ð¾Ð´Ð½Ð¾Ð³Ð¾
+// (Ð³Ð¾ÑÐ¸Ð·Ð¾Ð½ÑÐ°Ð»ÑÐ½Ð°Ñ ÑÐ°Ð±ÑÐ»ÑÑÐ¸Ñ 0x09 ÑÐ¾ÑÑÐ°Ð½ÑÐµÑÑÑ Ð¿Ð¾ Ð´Ð¸Ð·Ð°Ð¹Ð½Ñ).
+const controlChars = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f"
+
+func TestRequestIDMiddleware_KeepsNormalIDsUnchanged(t *testing.T) {
+	t.Parallel()
+
+	var gotID, gotSID string
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotID = domain.RequestIDFromContext(r.Context())
+		gotSID = domain.SessionIDFromContext(r.Context())
+		w.WriteHeader(http.StatusOK)
+	})
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	req.Header.Set("X-Request-ID", "normal-request-123")
+	req.Header.Set("Mcp-Session-Id", "normal-session-abc")
+	rr := httptest.NewRecorder()
+	RequestIDMiddleware(next).ServeHTTP(rr, req)
+
+	if gotID != "normal-request-123" {
+		t.Errorf("request_id = %q, want %q", gotID, "normal-request-123")
+	}
+	if gotSID != "normal-session-abc" {
+		t.Errorf("session_id = %q, want %q", gotSID, "normal-session-abc")
+	}
+}
+
+func TestRequestIDMiddleware_SanitizesInboundIDs(t *testing.T) {
+	hook := &logCaptureHook{}
+	attachLogCapture(t, hook)
+
+	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assertContextFieldFree(t, r.Context(), domain.RequestIDFromContext, "request_id")
+		assertContextFieldFree(t, r.Context(), domain.SessionIDFromContext, "session_id")
+		w.WriteHeader(http.StatusOK)
+	})
+	handler := RequestIDMiddleware(LoggingMiddleware(next))
+
+	evilID := "evil\nFAKE_LOG=1"
+	evilSID := "sess\x1b[31mINJECT\x7f"
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/",
+		strings.NewReader(`{"jsonrpc":"2.0","method":"initialize","params":{},"id":"1"}`))
+	req.Header.Set("X-Request-ID", evilID)
+	req.Header.Set("Mcp-Session-Id", evilSID)
+	rr := httptest.NewRecorder()
+	handler.ServeHTTP(rr, req)
+
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rr.Code)
+	}
+
+	// SPEC T3: Ð¿Ð¾Ð»Ñ request_id/session_id, ÑÐ¼Ð¸ÑÐµÐ½Ð½ÑÐµ Ð² ÐºÐ°Ð¶Ð´Ð¾Ð¹ ÑÑÑÐ¾ÐºÐµ
+	// mcp_request, Ð¾Ð±ÑÐ·Ð°Ð½Ñ Ð±ÑÑÑ ÑÐ²Ð¾Ð±Ð¾Ð´Ð½Ñ Ð¾Ñ control-ÑÐ¸Ð¼Ð²Ð¾Ð»Ð¾Ð² (Ð½ÐµÑ log injection).
+	wantID := SanitizeLog(evilID)
+	wantSID := SanitizeLog(evilSID)
+	var found bool
+	for _, e := range hook.snapshot() {
+		if e.Message != "mcp_request" {
+			continue
+		}
+		found = true
+		assertFieldSanitized(t, e, "request_id", wantID)
+		assertFieldSanitized(t, e, "session_id", wantSID)
+	}
+	if !found {
+		t.Fatal("expected an mcp_request access-log entry")
+	}
+}
+
+// assertContextFieldFree fails the test if the value returned by get for ctx
+// still contains any control character (i.e. was not sanitized at the storage
+// boundary). name is used only for the failure message.
+func assertContextFieldFree(t *testing.T, ctx context.Context, get func(context.Context) string, name string) {
+	t.Helper()
+	if got := get(ctx); strings.ContainsAny(got, controlChars) {
+		t.Errorf("context %s contains control chars: %q", name, got)
+	}
+}
+
+// assertFieldSanitized fails the test if the log entry field key is missing,
+// is not a string, differs from want, or still contains a control character.
+func assertFieldSanitized(t *testing.T, e *logrus.Entry, key, want string) {
+	t.Helper()
+	v, ok := e.Data[key]
+	if !ok {
+		t.Errorf("mcp_request entry missing %s field", key)
+		return
+	}
+	s, ok := v.(string)
+	if !ok {
+		t.Errorf("%s not a string: %T", key, v)
+		return
+	}
+	if s != want {
+		t.Errorf("emitted %s = %q, want sanitized %q", key, s, want)
+	}
+	if strings.ContainsAny(s, controlChars) {
+		t.Errorf("emitted %s still contains control chars: %q", key, s)
+	}
 }
