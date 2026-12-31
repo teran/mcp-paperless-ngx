@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -1197,9 +1198,9 @@ func TestLoggingMiddleware_RejectedBatchLogsAtInfo(t *testing.T) {
 	t.Fatal("expected a rejected_batch mcp_request access-log entry at info level")
 }
 
-// controlChars — C0 (0x00-0x08, 0x0a-0x1f) + DEL (0x7f), которые вырезает
-// SanitizeLog; санитизированное значение не должно содержать ни одного
-// (горизонтальная табуляция 0x09 сохраняется по дизайну).
+// controlChars â C0 (0x00-0x08, 0x0a-0x1f) + DEL (0x7f), ÐºÐ¾ÑÐ¾ÑÑÐµ Ð²ÑÑÐµÐ·Ð°ÐµÑ
+// SanitizeLog; ÑÐ°Ð½Ð¸ÑÐ¸Ð·Ð¸ÑÐ¾Ð²Ð°Ð½Ð½Ð¾Ðµ Ð·Ð½Ð°ÑÐµÐ½Ð¸Ðµ Ð½Ðµ Ð´Ð¾Ð»Ð¶Ð½Ð¾ ÑÐ¾Ð´ÐµÑÐ¶Ð°ÑÑ Ð½Ð¸ Ð¾Ð´Ð½Ð¾Ð³Ð¾
+// (Ð³Ð¾ÑÐ¸Ð·Ð¾Ð½ÑÐ°Ð»ÑÐ½Ð°Ñ ÑÐ°Ð±ÑÐ»ÑÑÐ¸Ñ 0x09 ÑÐ¾ÑÑÐ°Ð½ÑÐµÑÑÑ Ð¿Ð¾ Ð´Ð¸Ð·Ð°Ð¹Ð½Ñ).
 const controlChars = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x0a\x0b\x0c\x0d\x0e\x0f\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\x7f"
 
 func TestRequestIDMiddleware_KeepsNormalIDsUnchanged(t *testing.T) {
@@ -1231,12 +1232,8 @@ func TestRequestIDMiddleware_SanitizesInboundIDs(t *testing.T) {
 	attachLogCapture(t, hook)
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if got := domain.RequestIDFromContext(r.Context()); strings.ContainsAny(got, controlChars) {
-			t.Errorf("context request_id contains control chars: %q", got)
-		}
-		if got := domain.SessionIDFromContext(r.Context()); strings.ContainsAny(got, controlChars) {
-			t.Errorf("context session_id contains control chars: %q", got)
-		}
+		assertContextFieldFree(t, r.Context(), domain.RequestIDFromContext, "request_id")
+		assertContextFieldFree(t, r.Context(), domain.SessionIDFromContext, "session_id")
 		w.WriteHeader(http.StatusOK)
 	})
 	handler := RequestIDMiddleware(LoggingMiddleware(next))
@@ -1254,8 +1251,8 @@ func TestRequestIDMiddleware_SanitizesInboundIDs(t *testing.T) {
 		t.Fatalf("expected 200, got %d", rr.Code)
 	}
 
-	// SPEC T3: поля request_id/session_id, эмитенные в каждой строке
-	// mcp_request, обязаны быть свободны от control-символов (нет log injection).
+	// SPEC T3: Ð¿Ð¾Ð»Ñ request_id/session_id, ÑÐ¼Ð¸ÑÐµÐ½Ð½ÑÐµ Ð² ÐºÐ°Ð¶Ð´Ð¾Ð¹ ÑÑÑÐ¾ÐºÐµ
+	// mcp_request, Ð¾Ð±ÑÐ·Ð°Ð½Ñ Ð±ÑÑÑ ÑÐ²Ð¾Ð±Ð¾Ð´Ð½Ñ Ð¾Ñ control-ÑÐ¸Ð¼Ð²Ð¾Ð»Ð¾Ð² (Ð½ÐµÑ log injection).
 	wantID := SanitizeLog(evilID)
 	wantSID := SanitizeLog(evilSID)
 	var found bool
@@ -1264,38 +1261,42 @@ func TestRequestIDMiddleware_SanitizesInboundIDs(t *testing.T) {
 			continue
 		}
 		found = true
-		if v, ok := e.Data["request_id"]; ok {
-			s, ok := v.(string)
-			if !ok {
-				t.Errorf("request_id not a string: %T", v)
-				continue
-			}
-			if s != wantID {
-				t.Errorf("emitted request_id = %q, want sanitized %q", s, wantID)
-			}
-			if strings.ContainsAny(s, controlChars) {
-				t.Errorf("emitted request_id still contains control chars: %q", s)
-			}
-		} else {
-			t.Error("mcp_request entry missing request_id field")
-		}
-		if v, ok := e.Data["session_id"]; ok {
-			s, ok := v.(string)
-			if !ok {
-				t.Errorf("session_id not a string: %T", v)
-				continue
-			}
-			if s != wantSID {
-				t.Errorf("emitted session_id = %q, want sanitized %q", s, wantSID)
-			}
-			if strings.ContainsAny(s, controlChars) {
-				t.Errorf("emitted session_id still contains control chars: %q", s)
-			}
-		} else {
-			t.Error("mcp_request entry missing session_id field")
-		}
+		assertFieldSanitized(t, e, "request_id", wantID)
+		assertFieldSanitized(t, e, "session_id", wantSID)
 	}
 	if !found {
 		t.Fatal("expected an mcp_request access-log entry")
+	}
+}
+
+// assertContextFieldFree fails the test if the value returned by get for ctx
+// still contains any control character (i.e. was not sanitized at the storage
+// boundary). name is used only for the failure message.
+func assertContextFieldFree(t *testing.T, ctx context.Context, get func(context.Context) string, name string) {
+	t.Helper()
+	if got := get(ctx); strings.ContainsAny(got, controlChars) {
+		t.Errorf("context %s contains control chars: %q", name, got)
+	}
+}
+
+// assertFieldSanitized fails the test if the log entry field key is missing,
+// is not a string, differs from want, or still contains a control character.
+func assertFieldSanitized(t *testing.T, e *logrus.Entry, key, want string) {
+	t.Helper()
+	v, ok := e.Data[key]
+	if !ok {
+		t.Errorf("mcp_request entry missing %s field", key)
+		return
+	}
+	s, ok := v.(string)
+	if !ok {
+		t.Errorf("%s not a string: %T", key, v)
+		return
+	}
+	if s != want {
+		t.Errorf("emitted %s = %q, want sanitized %q", key, s, want)
+	}
+	if strings.ContainsAny(s, controlChars) {
+		t.Errorf("emitted %s still contains control chars: %q", key, s)
 	}
 }
