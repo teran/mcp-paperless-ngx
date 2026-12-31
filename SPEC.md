@@ -307,6 +307,83 @@ No token verification is performed by this server — authentication and authori
 13. On completion, `MetricsMiddleware` decrements the `mcp_active_requests` gauge (via deferred call).
 14. The token is never stored on the server — it exists only as long as the request is being processed.
 
+## Graceful Shutdown (A07)
+
+The server supports graceful shutdown on **SIGTERM** and **SIGINT** (`cmd/server/main.go`, `run()`). On receipt of either signal (or a fatal server error), the process:
+
+1. Creates a shutdown context bounded by a **30-second drain timeout** (`context.WithTimeout(context.Background(), 30*time.Second)`).
+2. Calls `mainServer.Shutdown(shutdownCtx)` on the MCP server (`:8080`, `LISTEN_ADDR`) **first**.
+3. Calls `metricsServer.Shutdown(shutdownCtx)` on the observability server (`:8081`, `PROMETHEUS_METRICS_ADDR`) **second**.
+4. Logs `server stopped gracefully` on completion.
+
+Both servers are started on dedicated goroutines, and a buffered error channel (`errCh`, capacity 2) captures a fatal `ListenAndServe` error from either server; a `select` waits on the signal channel or the error channel before initiating shutdown. `http.ErrServerClosed` is ignored in the listener goroutines (a normal shutdown outcome), so a clean drain does not surface as an error. Shutdown order is deliberate: the main MCP handler (which may be mid-request, in-flight against Paperless-ngx) is drained before the observability endpoints are torn down. If either `Shutdown` exceeds the 30 s drain window it returns an error, which is logged (not fatal) — the process exits after the attempt.
+
+| Aspect | Value | Source |
+|--------|-------|--------|
+| Signals | `SIGTERM`, `SIGINT` | `cmd/server/main.go` (`signal.Notify`) |
+| Drain timeout | 30 s | `cmd/server/main.go` (`shutdownCtx`) |
+| Shutdown order | MCP server first, then metrics server | `cmd/server/main.go` (`run`) |
+| Error channel | Buffered, capacity 2 | `cmd/server/main.go` (`errCh`) |
+
+## Reliability Decision Gate: Outbound Retry Policy (X06)
+
+This section records the explicit retry-vs-fail-fast decision for **outbound** calls to the Paperless-ngx REST API, so the policy is auditable rather than implicit in configuration.
+
+**Policy: bounded retry.** The shared resty client is configured with a **retry count of 2** and a **base retry wait of 200 ms** (`newSharedHTTPClient` in `cmd/server/main.go`):
+
+```go
+resty.New().
+    SetTimeout(30 * time.Second).
+    SetRetryCount(2).
+    SetRetryWaitTime(200 * time.Millisecond).
+    SetRedirectPolicy(resty.RedirectNoPolicy()).
+    SetTransport(...)
+```
+
+| Parameter | Value | Source |
+|-----------|-------|--------|
+| Request timeout | 30 s | `cmd/server/main.go` (`SetTimeout`) |
+| Retry count | 2 (up to 3 total attempts) | `cmd/server/main.go` (`SetRetryCount`) |
+| Base retry wait | 200 ms | `cmd/server/main.go` (`SetRetryWaitTime`) |
+| Retry trigger | Network/transport errors only (resty default); **no** status-code-based retry condition is registered | `cmd/server/main.go`; `infrastructure/paperless/client.go` (`doRequest`) |
+| Backoff | Linear (resty default `waitTime × attempt`), **no jitter** | `cmd/server/main.go` |
+| `Retry-After` | **Not** honored (no `SetRetryAfterFunc`) | `cmd/server/main.go` |
+| Redirects | Disabled (`RedirectNoPolicy`) — no credential forwarding | `cmd/server/main.go` |
+
+**Bounded-backoff rationale:** retries are bounded (2 retries, 3 attempts), so a single MCP request cannot stall indefinitely against an unhealthy upstream; `SetTimeout(30s)` bounds each attempt and the per-request MCP context bounds the whole operation. Retrying transient network failures (connection refused, dropped keep-alive) is safe for this workload because all tools are **read-only GET requests** (idempotent — a retry cannot double-apply a mutation).
+
+**Recorded gaps (deliberate, N26-style):** the policy is documented as-is where it diverges from the ideal bounded-backoff recipe. Retries currently:
+
+- Do **not** add **jitter** to the linear backoff — under a thundering herd of concurrent requests, synchronized retries could re-collide on the upstream. A future hardening could add `SetBackoff` with exponential backoff plus jitter.
+- Do **not** honor the `Retry-After` header on upstream 429/503 responses (no status-based retry condition is registered at all, so such responses are returned to the caller as `isError: true`).
+- Are **silent** — resty performs retries transparently and the client emits only a single final `outbound http request` log record at **debug** level (`infrastructure/paperless/client.go`). Individual retry attempts are not logged, so a retry storm is not directly observable. A future hardening could log each retry attempt (method, path, attempt, wait, status) at debug level.
+
+These gaps are recorded as an explicit, accepted trade-off: none is currently required for correctness (all tools are read-only and retries are bounded), but each is a candidate hardening if upstream reliability or observability requirements change. No silent retry hides data loss — a request that fails after all retries is surfaced to the caller as an MCP `isError: true` (see Error Handling).
+
+## Concurrency Boundary (A08)
+
+This section records the server's inbound concurrency model and the explicit limits that bound it.
+
+**Model:** the server follows the standard Go `net/http` concurrency model — **one goroutine per connection/request** (the default `http.Server` behavior; no worker pool or semaphore caps the total number of concurrent handler goroutines). Concurrency is therefore bounded indirectly by the rate-limit, body-limit, batch-limit, and timeout controls below rather than by an explicit goroutine cap.
+
+**Inbound limits:**
+
+| Limit | Value | Enforcement | Source |
+|-------|-------|-------------|--------|
+| Global rate limit | 100 rps (burst 200, 2×) | Token bucket (`golang.org/x/time/rate`), `RATE_LIMIT_GLOBAL` | `handlers/ratelimit.go`; `cmd/server/main.go` |
+| Per-client rate limit | 10 rps (burst 20, 2×), keyed by IP | Token bucket per client IP, `RATE_LIMIT_PER_CLIENT` | `handlers/ratelimit.go` |
+| Client-IP derivation | `X-Client-IP` → first `X-Forwarded-For` hop → `RemoteAddr` | `extractClientIP` | `handlers/ratelimit.go` |
+| Stale client eviction | TTL 30 min, cleanup every 10 min | Bounded per-client map memory | `handlers/ratelimit.go` |
+| Request body limit | 1 MB | `http.MaxBytesReader` | `handlers/middleware.go` (`DefaultMaxRequestBodySize`) |
+| JSON-RPC batch limit | 100 | `checkBatchSize` → 400 Bad Request | `handlers/middleware.go` (`MaxBatchSize`) |
+| Token length limit | 512 B | `TokenMiddleware` → 401 | `handlers/middleware.go` (`MaxTokenLength`) |
+| Response body limit | 100 MB (streaming) | resty `SetResponseBodyLimit` | `infrastructure/paperless/client.go` |
+| Main server timeouts | ReadHeader 30 s, Read 60 s, Write `WRITE_TIMEOUT` (default 300 s), Idle 120 s | `http.Server` | `cmd/server/main.go` (`buildServers`); `config/config.go` |
+| Metrics server timeouts | ReadHeader 10 s, Write 30 s, Idle 60 s | `http.Server` | `cmd/server/main.go` (`buildServers`) |
+| Outbound connection pool | MaxIdleConns 100, IdleConnTimeout 90 s | Shared `http.Transport` | `cmd/server/main.go` (`newSharedHTTPClient`) |
+
+**Amplification control (A→B→C):** the combination of batch ≤ 100, per-request rate limiting, and the 100 MB streaming response cap bounds the worst-case amplification ratio of one MCP request into many upstream calls / large upstream reads (threat model T7/T6). The per-client limiter bounds the concurrency a single IP can drive, and stale-entry eviction keeps the per-client map bounded under many unique IPs.
+
 ## Error Handling
 
 Errors occur at two distinct levels:
